@@ -72,6 +72,10 @@
 #include"Frontend/VisualFrontend/PnP/IPnPAlgorithm.h"
 #include"Frontend/VisualFrontend/PnP/OpenCVEPnPRansac.h"
 
+#include "Backend/Solver/CeresSolver.h"
+#include "Backend/VisualFrontend/EssentialMatrixOptimization.h"
+#include "Backend/VisualFrontend/PoseOnlyOptimization.h"
+
 
 //TRIGEGRS FACTORY FOR EACH TYPE OF SLAM
 //CURRENTLY ONLY 
@@ -251,6 +255,38 @@ std::unique_ptr<SLAMSystem> SLAMSystemFactory::createMonocular(const SystemConfi
     }
     
     
+    //FRONTEND OPTIMIZERS: ESSENTIAL MATRIX AND POSE-ONLY
+    //CREATED HERE, OWNED BY THE VISUAL FRONTEND (NOT BY THE BACKEND)
+    //SOLVER SETTINGS ARE STILL READ FROM THE BACKEND CONFIG SECTION
+    const auto& backendConfig = config.backend;
+
+    auto essentialMatrixSolver = Backend::createSolver(
+        backendConfig.essential_matrix_solver,
+        backendConfig.essential_matrix_solver_strategy,
+        CeresSolverConfig{
+            backendConfig.monocular_em_ceres_max_num_iterations,
+            backendConfig.monocular_em_ceres_max_solver_time_seconds,
+            backendConfig.monocular_em_ceres_function_tolerance,
+            backendConfig.monocular_em_ceres_gradient_tolerance,
+            backendConfig.monocular_em_ceres_parameter_tolerance,
+            backendConfig.monocular_em_ceres_num_threads,
+            backendConfig.monocular_em_ceres_linear_solver});
+
+    auto poseOnlySolver = Backend::createSolver(
+        backendConfig.visual_frontend_pose_only_solver,
+        backendConfig.visual_frontend_pose_only_solver_strategy,
+        CeresSolverConfig{
+            backendConfig.monocular_pose_only_ceres_max_num_iterations,
+            backendConfig.monocular_pose_only_ceres_max_solver_time_seconds,
+            backendConfig.monocular_pose_only_ceres_function_tolerance,
+            backendConfig.monocular_pose_only_ceres_gradient_tolerance,
+            backendConfig.monocular_pose_only_ceres_parameter_tolerance,
+            backendConfig.monocular_pose_only_ceres_num_threads,
+            backendConfig.monocular_pose_only_ceres_linear_solver});
+
+    auto essentialMatrixOptimizer = std::make_unique<EssentialMatrixOptimization>();
+    auto poseOnlyOptimizer = std::make_unique<PoseOnlyOptimization>();
+
     //MONOCULAR VISUAL FRONTEND OBJECT
     auto visualFrontend =
         std::make_unique<MonocularVisualFrontend>(
@@ -267,6 +303,10 @@ std::unique_ptr<SLAMSystem> SLAMSystemFactory::createMonocular(const SystemConfi
             std::move(trackManager),
             std::move(motionGating),
             std::move(pnpRansac),
+            std::move(essentialMatrixOptimizer),
+            std::move(essentialMatrixSolver),
+            std::move(poseOnlyOptimizer),
+            std::move(poseOnlySolver),
             *dependencies.mapManager,
             cameraName);
 

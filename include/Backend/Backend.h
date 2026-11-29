@@ -25,21 +25,20 @@ public:
 
     OptimizationSolver* getLocalSolver() const { return localSolver_.get(); }
     OptimizationSolver* getGlobalSolver() const { return globalSolver_.get(); }
-    OptimizationSolver* getEssentialMatrixSolver() const { return essentialMatrixSolver_.get(); }
-    OptimizationSolver* getPoseOnlySolver() const { return poseOnlySolver_.get(); }
 
-private:
-    std::unique_ptr<OptimizationSolver> createSolver(
+    // Stateless solver construction helper. Public and static so the factory can
+    // build solvers for modules the backend does not own (e.g. the visual frontend's
+    // essential-matrix and pose-only optimizers).
+    static std::unique_ptr<OptimizationSolver> createSolver(
         const std::string& solverType,
         const std::string& algorithm,
         const CeresSolverConfig& solverConfig);
 
+private:
     BackendConfig config_;
 
     std::unique_ptr<OptimizationSolver> localSolver_;
     std::unique_ptr<OptimizationSolver> globalSolver_;
-    std::unique_ptr<OptimizationSolver> essentialMatrixSolver_;
-    std::unique_ptr<OptimizationSolver> poseOnlySolver_;
 
     std::unique_ptr<LocalBundleAdjustment> localBA_;
     std::unique_ptr<GlobalBundleAdjustment> globalBA_;

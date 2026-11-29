@@ -176,6 +176,8 @@ backend:
   #MONOCULAR VISUAL FRONTEND : ESSENTIAL MATRIX OPTIMIZATION
   monocular_essential_matrix_solver: ceres
   monocular_essential_matrix_solver_strategy: levenberg_marquardt
+  monocular_em_min_optm_correspondences: 5
+  monocular_em_max_optm_correspondeces: 200
 
   #CERES MONOCULAR EM
   monocular_em_ceres_max_num_iterations: 30

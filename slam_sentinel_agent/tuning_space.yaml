@@ -1,0 +1,15 @@
+# Parameters the optimizer and the agent may change, as dotted paths into the SLAM YAML config.
+# Every key here is read by NewConfigLoader. Add or narrow ranges as the pipeline evolves.
+# Hardcoded values in C++ (e.g. the 20-landmark PnP switch) cannot be tuned until moved to config.
+
+visual_frontend.orb_feature_count:            {type: int,   low: 800,  high: 3000, step: 100}
+visual_frontend.orb_scale_factor:             {type: float, low: 1.1,  high: 1.4}
+visual_frontend.orb_levels:                   {type: int,   low: 4,    high: 10}
+visual_frontend.lowe_ratio:                   {type: float, low: 0.6,  high: 0.85}
+visual_frontend.fixed_distance_filter_max_distance: {type: int, low: 30, high: 100, step: 5}
+pnp.pnp_reprojection_threshold:               {type: float, low: 1.0,  high: 6.0}
+pnp.pnp_iterations_count:                     {type: int,   low: 50,   high: 300, step: 25}
+triangulation.midpoint_min_parallax_degree:   {type: float, low: 0.3,  high: 3.0}
+triangulation.midpoint_maxprojection_error_pixels: {type: float, low: 1.0, high: 5.0}
+triangulation.midpoint_fraction_keyframe:     {type: float, low: 0.1,  high: 0.6}
+track_management.triangulated_max_matches:    {type: int,   low: 1,    high: 4}

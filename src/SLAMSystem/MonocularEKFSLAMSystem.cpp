@@ -7,6 +7,7 @@
 
 #include "Frontend/VisualFrontend/Pipeline/MonocularVisualFrontend.h"
 #include"Factory/SLAMSystemDependencies.h"
+#include "Telemetry/Telemetry.h"
 
 #include <memory>
 #include <stdexcept>
@@ -138,6 +139,15 @@ bool MonocularEKFSLAMSystem::update()
 
         //PROCESS IN ESTIMATOR
         estimator_->process(*measurement);
+
+        //TELEMETRY: ESTIMATOR POSE AFTER CORRECTION
+        const StateEstimate estimate = estimator_->getEstimate();
+        telemetry::Telemetry::instance().writePose(
+            telemetry::PoseStream::Estimator, measurement->timestamp(),
+            estimate.position, estimate.orientation);
+
+        //IN VISUAL FRONTEND, THE PREVIOUS FRAME POSE IS UPDATED AFTER CORRECTION
+        syncPreviousFramePose();
     }
 
     //IF NO CAMERA DATA FROM CORRECT CAMERA SKIP
@@ -169,21 +179,12 @@ void MonocularEKFSLAMSystem::run()
 
     while (sensor_manager_->isRunning())
     {
-        if (update())
-        {
-            ++count;
-        }
-        else
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        if (update()) ++count;
+        else std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     // Drain data already buffered after players finish.
-    while (update())
-    {
-        ++count;
-    }
+    while (update()) ++count;
 
     std::cout
         << "Total sensor samples consumed = "
@@ -222,4 +223,12 @@ FrontendData MonocularEKFSLAMSystem::convertCameraDataToFrontendData(
     frame.camera.image = cameraData.image;
 
     return frame;
+}
+
+//METHOD TO UPDATE THE PREVIOUS FRAME POSE IN THE FRONTEND
+void MonocularEKFSLAMSystem::syncPreviousFramePose()
+{
+    const StateEstimate state = estimator_->getEstimate();
+    auto* visualFrontend = dynamic_cast<MonocularVisualFrontend*>(frontend_->getVisualFrontend());
+    if (visualFrontend) visualFrontend->setPreviousFramePose(state.position, state.orientation);
 }

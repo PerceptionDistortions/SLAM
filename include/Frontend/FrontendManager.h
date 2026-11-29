@@ -36,6 +36,9 @@ public:
     //SENSOR DATA=BUFFERMANAGER DATA VARIANT=CAM, IMU, LIDAR
     std::unique_ptr<Measurement> process(const FrontendData& data);
 
+    //GET PUBLIC ACCESS TO CURRENT VISUAL FRONTEND
+    VisualFrontend* getVisualFrontend() const { return visualFrontend_.get(); }
+
 private:
     std::unique_ptr<VisualFrontend> visualFrontend_;
     std::unique_ptr<ImuFrontend> imuFrontend_;

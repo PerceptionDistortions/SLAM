@@ -59,29 +59,8 @@ Backend::Backend(const BackendConfig& config,
             config_.global_ba_ceres_num_threads,
             config_.global_ba_ceres_linear_solver));
 
-    essentialMatrixSolver_ = createSolver(
-        config_.essential_matrix_solver,
-        config_.essential_matrix_solver_strategy,
-        makeCeresConfig(
-            config_.monocular_em_ceres_max_num_iterations,
-            config_.monocular_em_ceres_max_solver_time_seconds,
-            config_.monocular_em_ceres_function_tolerance,
-            config_.monocular_em_ceres_gradient_tolerance,
-            config_.monocular_em_ceres_parameter_tolerance,
-            config_.monocular_em_ceres_num_threads,
-            config_.monocular_em_ceres_linear_solver));
-
-    poseOnlySolver_ = createSolver(
-        config_.visual_frontend_pose_only_solver,
-        config_.visual_frontend_pose_only_solver_strategy,
-        makeCeresConfig(
-            config_.monocular_pose_only_ceres_max_num_iterations,
-            config_.monocular_pose_only_ceres_max_solver_time_seconds,
-            config_.monocular_pose_only_ceres_function_tolerance,
-            config_.monocular_pose_only_ceres_gradient_tolerance,
-            config_.monocular_pose_only_ceres_parameter_tolerance,
-            config_.monocular_pose_only_ceres_num_threads,
-            config_.monocular_pose_only_ceres_linear_solver));
+    // Essential-matrix and pose-only solvers are owned by the visual frontend;
+    // they are built in SLAMSystemFactory from the same configuration.
 }
 
 Backend::~Backend() = default;

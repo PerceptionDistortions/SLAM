@@ -30,6 +30,9 @@ private:
 
     //BEFORE FEEDING TO FRONTEND
     FrontendData convertCameraDataToFrontendData(const CameraData& cameraData) const;
+
+    //FRONTEND PREV FRAME CORRECTED POSE UPDATE
+    void syncPreviousFramePose();
         
     bool initialized_{false};
     bool estimator_initialized_{false};

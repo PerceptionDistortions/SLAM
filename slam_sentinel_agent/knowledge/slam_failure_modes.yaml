@@ -1,0 +1,481 @@
+# SLAM Sentinel expert knowledge base: monocular visual SLAM failure modes.
+#
+# Each entry:
+#   detect:          rule over run metrics (see sentinel/expressions.py). Missing metric -> not detected.
+#   mechanism:       why the symptom happens (the physics/geometry, not just the observation)
+#   root_causes:     candidate causes, most likely first
+#   checks:          what to verify in telemetry and source before claiming a root cause
+#   fixes:           code- or config-level remedies
+#   related_params:  tuning_space.yaml keys that can affect it (empty = needs a code change)
+#   code_hints:      strings worth searching for in the source
+#
+# Metric names: telemetry summary (sentinel/telemetry.py) + trajectory metrics (sentinel/evaluation.py,
+# frontend trajectory unprefixed, estimator trajectory prefixed "estimator_") + run metrics (crashed, timed_out).
+
+failure_modes:
+
+  # ---------------------------------------------------------------- run health
+  - id: RUN_CRASHED
+    title: Run crashed or exited with an error
+    phase: system
+    severity: critical
+    detect: "crashed == 1"
+    mechanism: >
+      The process ended with a non-zero exit code or a signal before the dataset finished. Telemetry after
+      the crash point is missing, so later diagnostics only describe the frames before it.
+    root_causes:
+      - Out-of-range access (track/landmark indices, cv::Mat indexing) or null dereference
+      - Unbounded growth (tracks, landmarks) exhausting memory
+      - Exception from config validation or a library (OpenCV assertion, Ceres)
+    checks:
+      - Last lines of stdout.log for an exception message or assertion
+      - The last frame in frames.jsonl and its counts (num_tracks, map_landmarks_after)
+    fixes:
+      - Fix the failing access; add bounds checks at the module boundary
+    related_params: []
+    code_hints: ["Fatal error", "throw std::runtime_error"]
+
+  - id: RUN_TIMED_OUT
+    title: Run exceeded the time limit
+    phase: system
+    severity: high
+    detect: "timed_out == 1"
+    mechanism: The run did not finish within run_timeout_seconds; usually a stall or super-linear cost growth.
+    root_causes:
+      - Waiting for key input (controlled playback) or a blocked buffer
+      - Per-frame cost growing with map/track size
+    checks:
+      - t_total_ms trend over frame_id in frames.jsonl
+      - Whether frames stopped being written (stall) or slowed down (growth)
+    fixes:
+      - Remove the blocking wait; bound the growing data structure
+    related_params: []
+    code_hints: ["std::cin", "sleep_for"]
+
+  - id: RUN_STALLED
+    title: App stopped processing frames but did not exit
+    phase: system
+    severity: high
+    detect: "stalled == 1"
+    mechanism: >
+      Telemetry stopped growing while the process kept running, so the watchdog stopped it. Typical for a
+      multi-sensor buffer that releases data only up to a watermark across all active sensors: if a stream
+      the pipeline does not consume (e.g. a second camera or IMU in a monocular run) stops advancing or is
+      never marked finished, the watermark stops, the remaining frames are never released, and a main loop
+      that waits for "sensors still running" spins forever. The last frames of the sequence are then missing.
+    root_causes:
+      - Watermark computed over sensors that are played but not consumed
+      - Driver/player running state not cleared when a source is exhausted
+      - Main loop exit condition depends on sensor state instead of "no more data"
+    checks:
+      - Last frame_id in frames.jsonl vs the number of images in the dataset
+      - BufferManager watermark and active-sensor logic; SensorManager::isRunning(); the system run() loop
+    fixes:
+      - Only play the sensors the pipeline uses, or exclude unconsumed streams from the watermark
+      - Mark sensors finished when their source is exhausted; exit when all buffers are drained
+    related_params: []
+    code_hints: ["calculateWatermark", "isRunning()", "markFinished", "while (sensor_manager_->isRunning())"]
+
+  # ---------------------------------------------------------------- scale and initialization
+  - id: MONO_PER_FRAME_UNIT_SCALE
+    title: Translation normalized to unit length on every frame
+    phase: initialization
+    severity: critical
+    detect: "frames_essential > 10 and has(essential_step_cv) and essential_step_cv < 0.05 and abs(essential_step_mean - 1.0) < 0.1"
+    mechanism: >
+      An essential matrix only gives translation direction. Setting |t| = 1 for every consecutive frame pair
+      gives each pair its own unit, so step lengths are all equal regardless of real motion. Landmarks
+      triangulated from different pairs then disagree in scale, and PnP later starts from a distorted map.
+      The scale must be fixed once (one reference baseline) and measured afterwards (PnP or shared landmarks).
+    root_causes:
+      - Essential-matrix pose chained frame-to-frame with t normalized each time
+      - No dedicated initialization phase with a fixed reference frame
+    checks:
+      - Frontend step lengths in essential mode are all ~1.0 (essential_step_cv ~ 0)
+      - The essential branch of the pose estimation normalizes t and composes onto the previous pose
+    fixes:
+      - Monocular initializer - fixed reference frame, accept one pair with enough parallax and landmarks,
+        two-view BA with |t| = 1 once, then PnP for all later frames
+      - If essential is used after initialization, recover relative scale from shared landmarks
+    related_params: []
+    code_hints: ["t_current_previous /= translationNorm", "usePnP", "Position (unit-scale)"]
+    references:
+      - "Hartley & Zisserman, Multiple View Geometry, 2nd ed., ch. 9 (essential matrix; scale ambiguity)"
+      - "Mur-Artal, Montiel, Tardos, ORB-SLAM (IEEE T-RO 2015), Sec. IV monocular initialization"
+
+  - id: PNP_FALLBACK_TO_ESSENTIAL
+    title: Tracking falls back from PnP to essential-matrix mode
+    phase: tracking
+    severity: high
+    detect: "pnp_to_essential_switches > 0"
+    mechanism: >
+      Once a map exists, poses must come from the map to keep one consistent scale. Switching back to the
+      essential branch restarts unit-scale chaining in the middle of the trajectory, causing scale jumps.
+    root_causes:
+      - Mode chosen from the current landmark count, which can drop below the threshold after pruning
+      - No explicit tracking-lost / relocalization state
+    checks:
+      - Frames where mode changes from pnp to essential, and map_landmarks around them
+    fixes:
+      - Make initialization a one-way state transition; on loss, relocalize or reinitialize explicitly
+    related_params: []
+    code_hints: ["getLandmarkCount() >= 20"]
+
+  - id: NEVER_REACHES_PNP
+    title: Map never becomes large enough for PnP tracking
+    phase: initialization
+    severity: critical
+    detect: "frames_total > 200 and frames_pnp == 0"
+    mechanism: >
+      Landmarks are only created after tracks pass triangulation and repeated-match checks. If those checks
+      reject almost everything, the system stays in the essential-matrix branch for the whole sequence.
+    root_causes:
+      - Triangulation gates too strict for consecutive-frame baselines (parallax, reprojection)
+      - Promotion to landmark needs more consecutive inlier matches than tracks survive
+      - Tracks lost between frames (matching only against the previous frame)
+    checks:
+      - triangulation_candidates vs triangulated_valid per frame
+      - map_landmarks_after trend; track state transitions in the track manager
+    fixes:
+      - Triangulate between keyframes with enough baseline instead of consecutive frames
+      - Relax promotion thresholds (triangulated_max_matches) and verify parallax thresholds
+    related_params:
+      - triangulation.midpoint_min_parallax_degree
+      - triangulation.midpoint_maxprojection_error_pixels
+      - track_management.triangulated_max_matches
+    code_hints: ["markTriangulated", "triangulated_max_matches", "addLandmark"]
+
+  - id: SLOW_MAP_BOOTSTRAP
+    title: Many frames needed before PnP tracking starts
+    phase: initialization
+    severity: medium
+    detect: "has(frames_to_first_pnp) and frames_to_first_pnp > 100"
+    mechanism: >
+      Every frame spent in the essential branch adds a unit-scale step (see MONO_PER_FRAME_UNIT_SCALE).
+      A good initializer produces enough landmarks in one step, so PnP can start right after it.
+    root_causes:
+      - Landmarks accumulate slowly from weak consecutive-frame triangulation
+      - Hardcoded landmark threshold for PnP not matched to the landmark creation rate
+    checks:
+      - map_landmarks_after over the first frames_to_first_pnp frames
+    fixes:
+      - Initialization from one good pair against a fixed reference frame
+    related_params:
+      - triangulation.midpoint_min_parallax_degree
+      - track_management.triangulated_max_matches
+    code_hints: ["getLandmarkCount() >= 20", "minimum_landmark_pnp"]
+
+  - id: SCALE_DRIFT
+    title: Trajectory scale changes along the sequence
+    phase: mapping
+    severity: high
+    detect: "has(scale_drift) and scale_drift > 0.3"
+    mechanism: >
+      Per-segment Sim(3) scales differ, so the reconstruction stretches or shrinks over time. In monocular
+      SLAM small errors in new landmark depth propagate into the next poses; without joint refinement
+      (local BA) the scale random-walks.
+    root_causes:
+      - No local bundle adjustment over keyframes and landmarks
+      - New landmarks triangulated from short baselines (noisy depth)
+      - Mixed-scale landmarks from per-frame unit normalization
+    checks:
+      - segment_scales trend (monotonic drift vs. jumps)
+      - Whether jumps coincide with mode switches or failure streaks
+    fixes:
+      - Run local BA after each keyframe; triangulate between keyframes with good baseline
+    related_params:
+      - triangulation.midpoint_min_parallax_degree
+      - triangulation.midpoint_fraction_keyframe
+    code_hints: ["optimizeLocal", "LocalBundleAdjustment"]
+    references:
+      - "Strasdat, Montiel, Davison, Scale Drift-Aware Large Scale Monocular SLAM (RSS 2010)"
+
+  - id: ESTIMATOR_DEGRADES_FRONTEND
+    title: Estimator output is less accurate than the frontend poses it receives
+    phase: estimation
+    severity: medium
+    detect: "has(estimator_ate_rmse_m) and has(ate_rmse_m) and estimator_ate_rmse_m > 1.2 * ate_rmse_m"
+    mechanism: >
+      A constant-velocity filter fed with monocular poses has no metric scale and an arbitrary motion model
+      unit. Smoothing can lag real motion, and feeding the filtered pose back into the frontend mixes scales.
+    root_causes:
+      - Motion model noise not matched to unit-less monocular measurements
+      - Filtered pose written back into the frontend's previous pose (feedback loop)
+    checks:
+      - Compare frontend vs estimator ATE and per-segment scale
+      - Where the estimator state is pushed back into the frontend
+    fixes:
+      - For monocular-only runs, keep the estimator out of the tracking loop; use it with an IMU
+    related_params: []
+    code_hints: ["syncPreviousFramePose", "setPreviousFramePose"]
+
+  # ---------------------------------------------------------------- tracking robustness
+  - id: TRACKING_LOSS_STREAKS
+    title: Long runs of consecutive failed frames
+    phase: tracking
+    severity: high
+    detect: "longest_failure_streak >= 5"
+    mechanism: >
+      One failure should not cause the next. If a failed frame returns before the reference frame data is
+      updated, the next frame is matched against an older frame, the viewpoint gap grows, and failures cascade.
+    root_causes:
+      - Early returns skip updating the previous-frame keypoints/descriptors/pose
+      - No relocalization against the map after loss
+      - Sudden motion or blur exceeding matching capability
+    checks:
+      - fail_reason sequence inside the streak; whether the streak starts with one reason and continues with another
+      - Which exit paths of the frame processing function update the previous-frame data
+    fixes:
+      - Define what state a failed frame leaves behind; relocalize against keyframes after loss
+    related_params:
+      - visual_frontend.orb_feature_count
+      - visual_frontend.lowe_ratio
+    code_hints: ["prevKeypoints_ = keypoints_", "return nullptr"]
+
+  - id: PNP_STARVATION
+    title: PnP fails for lack of 2D-3D correspondences
+    phase: tracking
+    severity: high
+    detect: "has(reason_pnp_too_few_correspondences) and reason_pnp_too_few_correspondences > 0"
+    mechanism: >
+      Map landmarks exist, but few are associated with features in the current frame. If association only
+      follows matches to the previous frame, any landmark not matched in that one frame is lost for tracking.
+    root_causes:
+      - Landmark association only through previous-frame tracks
+      - No projection-based search of map landmarks into the current frame
+      - Landmarks pruned or tracks dropped too aggressively
+    checks:
+      - pnp_correspondences vs map_landmarks per frame
+      - How 2D-3D pairs are collected (search loop over tracks/observations)
+    fixes:
+      - Project local map landmarks into the predicted pose and match by descriptor in a window
+    related_params:
+      - track_management.triangulated_max_matches
+    code_hints: ["objectPoints", "getLandmarkId", "PnP Debug"]
+
+  - id: PNP_LOW_INLIER_RATIO
+    title: Most PnP correspondences are outliers
+    phase: tracking
+    severity: high
+    detect: "has(pnp_inlier_ratio_mean) and pnp_inlier_ratio_mean < 0.4"
+    mechanism: >
+      2D-3D pairs disagree with any single pose: either landmarks are wrong (bad depth, mixed scale) or
+      associations are wrong (track linked to the wrong landmark).
+    root_causes:
+      - Landmarks triangulated with low parallax or inconsistent scale
+      - Wrong track-to-landmark association
+      - Reprojection threshold too tight for the landmark noise
+    checks:
+      - pnp_mean_reprojection_px; landmark depth distribution if logged
+    fixes:
+      - Better landmark creation (keyframe baselines, validation); local BA
+    related_params:
+      - pnp.pnp_reprojection_threshold
+      - triangulation.midpoint_min_parallax_degree
+    code_hints: ["pnp_reprojection_threshold", "validateTriangulatedPoint"]
+
+  - id: LOW_GEOMETRIC_INLIER_RATIO
+    title: Low inlier ratio in two-view geometry
+    phase: pose_estimation
+    severity: medium
+    detect: "has(pose_inlier_ratio_mean) and pose_inlier_ratio_mean < 0.5"
+    mechanism: >
+      Many matches do not satisfy the epipolar constraint, so RANSAC works with a small consensus set and
+      the relative pose becomes noisy.
+    root_causes:
+      - Weak descriptor filtering (ratio test, distance threshold)
+      - Repetitive texture; motion blur
+    checks:
+      - num_matches vs geometric_inliers vs pose_inliers per frame
+    fixes:
+      - Tighten lowe_ratio / distance filter; enable cross check
+    related_params:
+      - visual_frontend.lowe_ratio
+      - visual_frontend.fixed_distance_filter_max_distance
+    code_hints: ["LoweRatioTest", "filterByDescriptorDistance"]
+
+  - id: LOW_FEATURE_COUNT
+    title: Too few keypoints per frame
+    phase: features
+    severity: medium
+    detect: "has(num_keypoints_p50) and num_keypoints_p50 < 400"
+    mechanism: Few keypoints limit matches, triangulation candidates and PnP support.
+    root_causes:
+      - Low texture or exposure; detector threshold or feature budget too low
+    checks:
+      - num_keypoints over time; preprocessing (CLAHE) applied
+    fixes:
+      - Raise orb_feature_count; grid-based detection for even distribution
+    related_params:
+      - visual_frontend.orb_feature_count
+      - visual_frontend.orb_levels
+    code_hints: ["ORB::create", "detectCompute"]
+
+  - id: POOR_MATCH_RATE
+    title: Small fraction of keypoints matched between frames
+    phase: matching
+    severity: medium
+    detect: "has(num_matches_mean) and has(num_keypoints_mean) and num_keypoints_mean > 0 and num_matches_mean / num_keypoints_mean < 0.15"
+    mechanism: Most features are not re-found in the next frame, so tracks are short and landmarks rare.
+    root_causes:
+      - Filtering too strict (ratio, distance); scale/orientation changes beyond ORB settings
+    checks:
+      - num_keypoints, num_matches, num_valid_correspondences per frame
+    fixes:
+      - Relax lowe_ratio or distance filter; guided matching with a motion prior
+    related_params:
+      - visual_frontend.lowe_ratio
+      - visual_frontend.fixed_distance_filter_max_distance
+      - visual_frontend.orb_scale_factor
+    code_hints: ["knnMatchDescriptors"]
+
+  - id: MOTION_GATING_OVER_REJECTION
+    title: Motion gating rejects many frames
+    phase: tracking
+    severity: medium
+    detect: "has(status_motion_gating_rejected) and status_motion_gating_rejected > 0.1 * frames_total"
+    mechanism: >
+      Gating thresholds tuned for one scale or motion profile reject valid frames; each rejection also
+      widens the gap to the next frame.
+    root_causes:
+      - Gating thresholds in unit-scale terms applied to PnP (metric-ish) motion or vice versa
+    checks:
+      - The gating inputs and thresholds for each mode
+    fixes:
+      - Separate, mode-specific gating thresholds; derive them from data
+    related_params: []
+    code_hints: ["evaluateMotionGating", "MonocularMotionGating"]
+
+  # ---------------------------------------------------------------- mapping
+  - id: LOW_TRIANGULATION_SUCCESS
+    title: Most triangulation candidates are rejected
+    phase: mapping
+    severity: medium
+    detect: "has(triangulation_success_ratio_mean) and triangulation_success_ratio_mean < 0.2 and has(triangulation_candidates_mean) and triangulation_candidates_mean > 20"
+    mechanism: >
+      Consecutive frames have a short baseline, so rays are nearly parallel: depth is ill-conditioned and
+      reprojection/cheirality checks reject the points.
+    root_causes:
+      - Triangulating between consecutive frames instead of keyframes
+      - Parallax measured against the previous frame, not the track's first keyframe
+    checks:
+      - triangulation_invalid vs triangulated_valid; which validation check fails most
+    fixes:
+      - Triangulate from the track's reference keyframe; require a minimum parallax angle
+    related_params:
+      - triangulation.midpoint_min_parallax_degree
+      - triangulation.midpoint_maxprojection_error_pixels
+    code_hints: ["MidpointTriangulator", "parallaxBaselineCheck", "validateTriangulatedPoint"]
+
+  - id: KEYFRAME_TOO_FREQUENT
+    title: Keyframes inserted on most frames
+    phase: mapping
+    severity: low
+    detect: "has(keyframe_rate) and keyframe_rate > 0.5"
+    mechanism: Keyframes with tiny baselines add redundant, poorly conditioned constraints and cost.
+    root_causes:
+      - Keyframe rule based on triangulation ratio only, without baseline/tracking-quality criteria
+    checks:
+      - keyframe flags vs frame-to-frame motion
+    fixes:
+      - Insert keyframes on tracked-landmark ratio drop and minimum frame gap
+    related_params:
+      - triangulation.midpoint_fraction_keyframe
+    code_hints: ["midpoint_fraction_keyframe", "addKeyframe"]
+
+  - id: TRACK_EXPLOSION
+    title: Number of feature tracks grows without bound
+    phase: tracking
+    severity: high
+    detect: "has(num_tracks_max) and has(num_keypoints_mean) and num_tracks_max > 10 * num_keypoints_mean"
+    mechanism: Tracks are created every frame but not pruned, so memory and per-frame search cost grow.
+    root_causes:
+      - New tracks for unmatched features each frame; pruning criteria too lenient
+    checks:
+      - num_tracks over frame_id; track state counts
+    fixes:
+      - Cap tentative tracks; prune by age/misses
+    related_params: []
+    code_hints: ["prune", "tentative_max_miss"]
+
+  # ---------------------------------------------------------------- performance
+  - id: PERF_BUDGET_OVERRUN
+    title: Frames exceed the real-time budget
+    phase: performance
+    severity: medium
+    detect: "has(budget_overrun_fraction) and budget_overrun_fraction > 0.1"
+    mechanism: Processing time per frame exceeds the camera period, so a live system would drop frames.
+    root_causes:
+      - See dominant_phase and growth diagnostics
+    checks:
+      - share_* per phase; t_total_ms trend over time
+    fixes:
+      - Optimize the dominant phase; bound data-structure growth
+    related_params:
+      - visual_frontend.orb_feature_count
+    code_hints: []
+
+  - id: PERF_PHASE_DOMINANT
+    title: One phase dominates processing time
+    phase: performance
+    severity: low
+    detect: "has(dominant_phase_share) and dominant_phase_share > 0.5"
+    mechanism: More than half of frame time is spent in one stage; that stage is the first optimization target.
+    root_causes:
+      - Algorithmic complexity in that stage (see PERF_LINEAR_SEARCH_GROWTH)
+    checks:
+      - dominant_phase and its p95 vs mean
+    fixes:
+      - Profile the phase; replace linear searches with indexed lookups
+    related_params: []
+    code_hints: []
+
+  - id: PERF_LINEAR_SEARCH_GROWTH
+    title: Pose estimation time grows with the number of tracks
+    phase: performance
+    severity: high
+    detect: "has(pose_time_vs_tracks_corr) and pose_time_vs_tracks_corr > 0.7 and pose_time_ms_per_1k_tracks > 1.0"
+    mechanism: >
+      Time correlates with the track count, which indicates a search over all tracks (and their
+      observations) for each match, i.e. O(matches x tracks x observations) per frame.
+    root_causes:
+      - Feature-to-track lookup by scanning every track's observation list
+    checks:
+      - Loops over getTrackIds() inside the per-match loop
+    fixes:
+      - Maintain a featureId -> trackId map per frame (O(1) lookup)
+    related_params: []
+    code_hints: ["for (const TrackId trackId : trackIds)", "getTrackIds()"]
+
+  # ---------------------------------------------------------------- accuracy
+  - id: HIGH_ATE
+    title: High absolute trajectory error after Sim(3) alignment
+    phase: accuracy
+    severity: high
+    detect: "has(ate_rmse_m) and ate_rmse_m > 0.3"
+    mechanism: >
+      Symptom, not a cause. Check the other detected modes first: initialization scale, scale drift,
+      tracking loss and PnP quality explain most monocular ATE.
+    root_causes:
+      - Any of the detected initialization, mapping or tracking failure modes
+    checks:
+      - ATE vs segment_scales; failure streak locations vs error peaks
+    fixes:
+      - Fix the upstream failure mode with the earliest onset first
+    related_params: []
+    code_hints: []
+
+  - id: LOW_POSE_COVERAGE
+    title: Large part of the sequence has no pose
+    phase: tracking
+    severity: high
+    detect: "has(pose_coverage) and pose_coverage < 0.8"
+    mechanism: Frames without a pose are missing from the trajectory; ATE alone hides this.
+    root_causes:
+      - Failure streaks; late initialization
+    checks:
+      - lost_fraction; failure_streaks
+    fixes:
+      - See TRACKING_LOSS_STREAKS and initialization modes
+    related_params: []
+    code_hints: []

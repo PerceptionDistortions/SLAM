@@ -53,11 +53,7 @@ bool FrontendManager::init()
 std::unique_ptr<Measurement>
 FrontendManager::process(const FrontendData& data)
 {
-    if (!initialized_)
-    {
-        throw std::runtime_error(
-            "FrontendManager must be initialized before processing.");
-    }
+    if (!initialized_) throw std::runtime_error("FrontendManager not initialized.");
 
     return std::visit(
         [this](const auto& sensorData)
@@ -94,8 +90,7 @@ FrontendManager::processVisual(const VisualData& data)
 {
     if (!visualFrontend_)
     {
-        throw std::runtime_error(
-            "Visual frontend is not available.");
+        throw std::runtime_error("Visual frontend is not available.");
     }
 
     return visualFrontend_->processVisual(data);

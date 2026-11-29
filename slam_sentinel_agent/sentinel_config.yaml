@@ -1,0 +1,35 @@
+# SLAM Sentinel settings. Paths are relative to the slam_core project root unless absolute.
+
+project_root: ..                     # relative to this file
+build_dir: build
+slam_binary: build/slam_app
+base_config: config/tempconfig.yaml
+runs_dir: slam_sentinel_agent/runs   # one directory per run
+state_dir: slam_sentinel_agent/state # run history DB, optimizer study, lessons
+
+# Ground truth for trajectory evaluation (EuRoC layout).
+dataset_root: datasets/euroc/mav0
+ground_truth_csv: state_groundtruth_estimate0/data.csv
+camera_sensor_yaml: cam0/sensor.yaml # body-to-camera extrinsics T_BS
+
+run_timeout_seconds: 1800
+# Stop a run when frames.jsonl has not grown for this long (app stuck or not exiting).
+stall_seconds: 60
+
+# Real-time budget per frame (EuRoC cam0 runs at 20 Hz).
+frame_budget_ms: 50.0
+
+# Reward = -(ate_weight * ATE_m) - lost_weight * lost_fraction - runtime_weight * budget_overrun
+# Crashed or non-evaluable runs get crash_reward.
+reward:
+  ate_weight: 1.0
+  lost_weight: 1.0
+  scale_drift_weight: 0.5
+  runtime_weight: 0.2
+  crash_reward: -10.0
+
+agent:
+  model: claude-opus-5-5
+  effort: high
+  max_iterations: 40
+  max_tokens: 16000

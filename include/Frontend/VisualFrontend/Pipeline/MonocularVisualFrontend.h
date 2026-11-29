@@ -12,6 +12,9 @@
 #include "Configuration/NewConfigs/VisualFrontendConfigs.h"
 #include "Configuration/NewConfigs/TriangulationConfig.h"
 #include"Configuration/NewConfigs/VisualTrackConfig.h"
+#include "Backend/VisualFrontend/EssentialMatrixOptimization.h"
+#include "Backend/VisualFrontend/PoseOnlyOptimization.h"
+#include "Backend/Solver/OptimizationSolver.h"
 
 class MonocularVisualFrontend : public VisualFrontend
 {
@@ -31,6 +34,10 @@ public:
     std::unique_ptr<ITrackManager> trackManager,
     std::unique_ptr<IMotionGating> motionGating,
     std::unique_ptr<IPnPAlgorithm> pnpRansac,
+    std::unique_ptr<EssentialMatrixOptimization> essentialMatrixOptimizer,
+    std::unique_ptr<OptimizationSolver> essentialMatrixSolver,
+    std::unique_ptr<PoseOnlyOptimization> poseOnlyOptimizer,
+    std::unique_ptr<OptimizationSolver> poseOnlySolver,
     MapManager& mapManager,
     std::string camid
     );
@@ -42,6 +49,9 @@ public:
     std::unique_ptr<Measurement> processVisual(const VisualData& data) override;
     bool init() override;
     void shutdown() override;
+
+    //CORRECT THE PREVIOUS FRAME POSE FROM ESTIMATOR
+    void setPreviousFramePose(const Eigen::Vector3d& position, const Eigen::Quaterniond& orientation);
 
 private:
     //FRAME ID COUNTER
@@ -79,11 +89,18 @@ private:
     std::unique_ptr<IParallaxChecker> parallaxChecker_;
     std::unique_ptr<IBaselineChecker> baselineChecker_;
     
+    //FRONTEND-OWNED OPTIMIZERS (STATELESS) AND THEIR CONFIGURED SOLVERS
+    //CREATED BY THE FACTORY, OWNED HERE; NOT SHARED WITH THE BACKEND
+    std::unique_ptr<EssentialMatrixOptimization> essentialMatrixOptimizer_;
+    std::unique_ptr<OptimizationSolver> essentialMatrixSolver_;
+    std::unique_ptr<PoseOnlyOptimization> poseOnlyOptimizer_;
+    std::unique_ptr<OptimizationSolver> poseOnlySolver_;
+
     //LANDMARK ID COUNTER
     LandmarkId nextLandmarkId_{0};
 
 private:
-//UTILITY FOR PROCESS VISUAL
+    //UTILITY FOR PROCESS VISUAL
     bool estimateFramePose(
         const std::vector<cv::Point2f>& points1,
         const std::vector<cv::Point2f>& points2,

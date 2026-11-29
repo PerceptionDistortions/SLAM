@@ -4,6 +4,7 @@
 #include "Configuration/NewConfigs/VisualFrontendConfigs.h"
 #include"Configuration/NewConfigs/TriangulationConfig.h"
 #include"Estimation/Measurement/MonocularVisualMeasurement.h"
+#include "Telemetry/Telemetry.h"
 
 #include <utility>
 #include<iostream>
@@ -26,6 +27,10 @@ MonocularVisualFrontend::MonocularVisualFrontend(
     std::unique_ptr<ITrackManager> trackManager,
     std::unique_ptr<IMotionGating> motionGating,
     std::unique_ptr<IPnPAlgorithm> pnpRansac,
+    std::unique_ptr<EssentialMatrixOptimization> essentialMatrixOptimizer,
+    std::unique_ptr<OptimizationSolver> essentialMatrixSolver,
+    std::unique_ptr<PoseOnlyOptimization> poseOnlyOptimizer,
+    std::unique_ptr<OptimizationSolver> poseOnlySolver,
     MapManager& mapManager,
     std::string camId)
     : VisualFrontend(
@@ -44,7 +49,11 @@ MonocularVisualFrontend::MonocularVisualFrontend(
       cameraCalibration_(cameraCalibration),
       cameraId_(std::move(camId)),
       parallaxChecker_(std::make_unique<MonocularParallaxChecker>(0.3)),
-      baselineChecker_(std::make_unique<MonocularBaselineChecker>(0.01))
+      baselineChecker_(std::make_unique<MonocularBaselineChecker>(0.01)),
+      essentialMatrixOptimizer_(std::move(essentialMatrixOptimizer)),
+      essentialMatrixSolver_(std::move(essentialMatrixSolver)),
+      poseOnlyOptimizer_(std::move(poseOnlyOptimizer)),
+      poseOnlySolver_(std::move(poseOnlySolver))
 {
     initializeCalibration();
 }
@@ -57,6 +66,9 @@ bool MonocularVisualFrontend::init(){
 
 std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const VisualData& data){
 
+    //ASSIGN THE CORRECTED POSE OF THE PREV FRAME FROM NOMINAL STATE ESEKF
+
+
     //FRAME NULL CHECK, ASSIGN FRAME ID: CONVERT DATA INTO FRAME
     const MonocularFrame* frame = std::get_if<MonocularFrame>(&data);
     if (frame == nullptr)
@@ -67,6 +79,9 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     const FrameId currentFrameId = nextFrameId_++;
     std::cout<<"Frame id: "<<currentFrameId<<std::endl;
 
+    //TELEMETRY: ONE RECORD PER FRAME, WRITTEN ON EVERY EXIT PATH
+    telemetry::FrameRecord frameRecord(static_cast<long long>(currentFrameId), frame->timestamp);
+
     //--------------------------------------------------------------------
 
     //PREPROCESS IMAGE: UNDISTORT, GRAYSCALE, MOTION BLUR, EXPOSURE
@@ -76,8 +91,10 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     if (!preprocessImage(*frame, processedImage))
     {
         std::cerr << "Image preprocessing failed."<< std::endl;
+        frameRecord.status("preprocess_failed");
         return nullptr;
     }
+    frameRecord.lap("preprocess");
 
     //--------------------------------------------------------------------
 
@@ -85,8 +102,11 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     if(!detectCompute(processedImage, keypoints_, descriptors_))
     {
         std::cerr << "Feature detection and description failed."<< std::endl;
+        frameRecord.status("detection_failed");
         return nullptr;
     }
+    frameRecord.lap("detect");
+    frameRecord.set("num_keypoints", keypoints_.size());
 
     //-------------------------------------------------------------------
 
@@ -104,11 +124,13 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         prevFrameId_ = currentFrameId;
         hasPrevFrame_ = true;
 
-        //Pose of first frame
+        //POSE OF FIRST FRAME
+        //UPDATE AFTER CORRECTION STAGE IN ESTIMATOR LATER
         prevFramePose_.worldFromCameraRotation = Eigen::Matrix3d::Identity();
         prevFramePose_.positionWorld = Eigen::Vector3d::Zero();
         prevFramePose_.valid = true;
 
+        frameRecord.status("first_frame");
         return nullptr;
     }
 
@@ -119,12 +141,16 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     if(!knnMatchDescriptors(prevDescriptors_, descriptors_,matches_))
     {
         std::cerr << "Feature matching failed."<< std::endl;
+        frameRecord.status("matching_failed");
         return nullptr;
     }
+    frameRecord.lap("match");
+    frameRecord.set("num_matches", matches_.size());
 
     //---------------------------------------------------------------------------
 
     //DESCRIPTOR FILTERING: CROSS CHECK: TODO
+    //NEEDS REVERSE SIDE MATCHES TOO
 
 
     //DESCRIPTOR FILTERING: DISTANCE FILTERING: TODO
@@ -136,6 +162,8 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     std::vector<cv::Point2f> points2;
     std::vector<cv::DMatch> validMatches;
     buildValidCorrespondences(points1, points2, validMatches);
+    frameRecord.lap("correspondences");
+    frameRecord.set("num_valid_correspondences", validMatches.size());
 
     //---------------------------------------------------------------------------
 
@@ -143,6 +171,8 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     //IF E: NO BASELINE CHECK WITH NORMALIZED ARBITRARY SCALE
     std::cout<<"Landmarks count: "<<mapManager_.getLandmarkCount()<<std::endl;// SELECT POSE ESTIMATION METHOD BASED ON MAP LANDMARK COUNT
     const bool usePnP = mapManager_.getLandmarkCount() >= 20;
+    frameRecord.set("mode", usePnP ? "pnp" : "essential");
+    frameRecord.set("map_landmarks", mapManager_.getLandmarkCount());
 
     //---------------------------------------------------------------------------
 
@@ -175,7 +205,17 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         poseInlierMask,
         pnpResult))
     {
+        frameRecord.status("pose_estimation_failed");
         return nullptr;
+    }
+    frameRecord.lap("pose");
+    if (!inlierMask.empty()) frameRecord.set("geometric_inliers", cv::countNonZero(inlierMask.reshape(1, 1)));
+    if (!poseInlierMask.empty()) frameRecord.set("pose_inliers", cv::countNonZero(poseInlierMask.reshape(1, 1)));
+    if (usePnP)
+    {
+        frameRecord.set("pnp_candidates", pnpResult.candidateCount);
+        frameRecord.set("pnp_inliers", pnpResult.inlierCount);
+        frameRecord.set("pnp_mean_reprojection_px", pnpResult.meanReprojectionError);
     }
     //CHALLENGES FACED
     //1. PnP failed : enough landmarks still not enough correspondences
@@ -183,8 +223,9 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     //3. Zero triangulation candidates for pnp based iteration
 
 
-    //PRINT FRAME POSE: OPTIONAL (FOR LOG)
-    //E+RECOVER POSE GIVES RELATIVE POSE BUT PNP GIVES ABSOLUTE POSE
+    //BUNDLE ADJUSTMENT FOR ESSENTIAL MATRIX 
+    //AT LEAST ONE 3D POINT/LANDMARK IS REQUIRED
+    //TRIANGULATED POINT IS SUFFICIENT, LANDMARK NOT REQUIRED
 
 
     //INITIAL TENTATIVE AND ACTIVE TRACKS UPDATE
@@ -193,9 +234,11 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     if (finalMask.type() != CV_8UC1 ||finalMask.total() != validMatches.size())
     {
         std::cerr<< "Pose inlier mask does not match matches_."<< std::endl;
+        frameRecord.status("mask_mismatch");
         return nullptr;
     }
     std::vector<std::uint8_t> geometricInlierMask =initialTrackUpdate(finalMask,validMatches,currentFrameId);
+    frameRecord.lap("track_update");
     //CHALLENGES FACED IN INITIAL TRACK UPDATE
     //1. Too many tentative tracks: 6000-86
     //2. Features points were not being added to triangulated and landmarks
@@ -213,8 +256,10 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
             pnpResult,
             currentFrameId))
     {
+        frameRecord.status("motion_gating_rejected");
         return nullptr;
     }
+    frameRecord.lap("gating");
 
     //-------------------------------------------------------------------------------------
 
@@ -223,6 +268,8 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     const std::vector<TrackId> triangulationCandidates =parallaxBaselineCheck(currentFrameId, usePnP);
     std::cout << "Triangulation candidates (parallax, baseline, active max match check): "
     << triangulationCandidates.size() << std::endl;
+    frameRecord.lap("parallax");
+    frameRecord.set("triangulation_candidates", triangulationCandidates.size());
     //4. Do not check parallax from previous frame but from the last keyframe of current track. TODO
     
     
@@ -261,7 +308,11 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         return Tcw;
     };
 
-    if (!prevFramePose_.valid || !currFramePose_.valid) return nullptr;
+    if (!prevFramePose_.valid || !currFramePose_.valid)
+    {
+        frameRecord.status("invalid_pose");
+        return nullptr;
+    }
 
     const Eigen::Matrix4d previousTcw = makeWorldToCamera(prevFramePose_);
     const Eigen::Matrix4d currentTcw = makeWorldToCamera(currFramePose_);
@@ -366,6 +417,10 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     // KEYFRAME DETERMINATION
     // NUMBER OF SUCCESSFUL VALIDATED TRIANGULATED POINTS
     // PERCENT OF SUCCESSFUL VALIDATED TRIANGULATED POINTS
+    frameRecord.lap("triangulation");
+    frameRecord.set("triangulated_valid", triangulatedTracks);
+    frameRecord.set("triangulation_invalid", triangulationInvalidCount);
+    frameRecord.set("keyframe", false);
     std::cout<<"Validated triangulation count: "<<triangulatedTracks<<std::endl;
     const double verifiedRatio =triangulationCandidates.empty()
         ? 0.0: static_cast<double>(triangulatedTracks) /static_cast<double>(triangulationCandidates.size());
@@ -382,6 +437,7 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         if (mapManager_.addKeyframe(keyframe))
         {
             std::cout << "KEYFRAME accepted by map manager: "<< currentFrameId << std::endl;
+            frameRecord.set("keyframe", true);
         }
         else{
             std::cout<<"Map manager rejected track."<<std::endl;
@@ -483,6 +539,10 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     trackManager_->prune();
 
     std::cout<<"Prune finished"<<std::endl;
+    frameRecord.lap("landmarks_prune");
+    frameRecord.set("map_landmarks_after", mapManager_.getLandmarkCount());
+    frameRecord.set("map_keyframes", mapManager_.getKeyframeCount());
+    frameRecord.set("num_tracks", trackManager_->getTrackIds().size());
 
     //UPDATE PREV FRAME DATA
     prevKeypoints_ = keypoints_;
@@ -491,6 +551,12 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     if (currFramePose_.valid) prevFramePose_ = currFramePose_;
 
     // return nullptr; //REMOVE LATER
+
+    //TELEMETRY: FRONTEND POSE OF THIS FRAME
+    telemetry::Telemetry::instance().writePose(
+        telemetry::PoseStream::Frontend, frame->timestamp, currFramePose_.positionWorld,
+        Eigen::Quaterniond(currFramePose_.worldFromCameraRotation));
+    frameRecord.status("ok");
 
     //CONVERT THE COMPUTED POSE DATA IN MONOCULAR DATA STRUCTURE AND SEND TO SLAM
     return std::make_unique<MonocularVisualMeasurement>
@@ -540,8 +606,15 @@ bool MonocularVisualFrontend::preprocessImage(const MonocularFrame& frame,
     }
 
     //LIGHT EXPOSURE CHECK
+    if (exposureCorrector_) processedImage = exposureCorrector_->correct(processedImage);
 
     //MOTION BLUE CHECK
+    if (motionBlurChecker_ && motionBlurChecker_->isBlurred(processedImage))
+    {
+        std::cerr << "MonocularVisualFrontend: Motion blurred frame." << std::endl;
+        processedImage.release();
+        return false;
+    }
 
     return true;
 }
@@ -696,6 +769,9 @@ bool MonocularVisualFrontend::estimateFramePose(
         << "\n  pnpRansacAvailable = " << (pnpRansac_ != nullptr)
         << std::endl;
 
+        if (auto* record = telemetry::currentFrame())
+            record->set("pnp_correspondences", objectPoints.size());
+
         if (!pnpRansac_ ||
             objectPoints.size() < 6 ||
             objectPoints.size() != imagePoints.size() ||
@@ -709,6 +785,8 @@ bool MonocularVisualFrontend::estimateFramePose(
             !pnpResult.success)
         {
             std::cerr << "PnP pose estimation failed." << std::endl;
+            if (auto* record = telemetry::currentFrame())
+                record->set("fail_reason", objectPoints.size() < 6 ? "pnp_too_few_correspondences" : "pnp_solver_failed");
             return false;
         }
 
@@ -774,6 +852,7 @@ bool MonocularVisualFrontend::estimateFramePose(
         {
             std::cerr << "Essential matrix estimation failed."
                       << std::endl;
+            if (auto* record = telemetry::currentFrame()) record->set("fail_reason", "essential_ransac_failed");
             return false;
         }
 
@@ -789,6 +868,7 @@ bool MonocularVisualFrontend::estimateFramePose(
         {
             std::cerr << "Relative pose recovery failed."
                       << std::endl;
+            if (auto* record = telemetry::currentFrame()) record->set("fail_reason", "recover_pose_failed");
             return false;
         }
 
@@ -832,6 +912,10 @@ bool MonocularVisualFrontend::estimateFramePose(
                     t_current_previous;
 
                 currFramePose_.valid = true;
+
+                std::cout << "\nCurrent Frame Pose (World):\n";
+                std::cout << "Rotation:\n" << currFramePose_.worldFromCameraRotation << "\n";
+                std::cout << "Position (unit-scale):\n" << currFramePose_.positionWorld << "\n";
             }
             else
             {
@@ -1281,4 +1365,13 @@ bool MonocularVisualFrontend::matchTriangulatedFeatures(
 
     return std::isfinite(reprojectionError) &&
            reprojectionError <= MAX_REPROJECTION_ERROR_PX;
+}
+
+//USED TO UPDATE POSE
+void MonocularVisualFrontend::setPreviousFramePose(const Eigen::Vector3d& position,
+    const Eigen::Quaterniond& orientation)
+{
+    prevFramePose_.positionWorld = position;
+    prevFramePose_.worldFromCameraRotation = orientation.toRotationMatrix();
+    prevFramePose_.valid = true;
 }
