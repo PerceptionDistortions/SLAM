@@ -63,11 +63,8 @@ bool MonocularVisualFrontend::init(){
     return true;
 }
 
-
+//BEFORE PROCESSING, UPDATE CORRECTED POSE
 std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const VisualData& data){
-
-    //ASSIGN THE CORRECTED POSE OF THE PREV FRAME FROM NOMINAL STATE ESEKF
-
 
     //FRAME NULL CHECK, ASSIGN FRAME ID: CONVERT DATA INTO FRAME
     const MonocularFrame* frame = std::get_if<MonocularFrame>(&data);
@@ -151,7 +148,17 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
 
     //DESCRIPTOR FILTERING: CROSS CHECK: TODO
     //NEEDS REVERSE SIDE MATCHES TOO
-
+    //SKIPPED WHEN cross_check: none (crossChecker_ IS NULL)
+    if (crossChecker_)
+    {
+        std::vector<cv::DMatch> reverseMatches;
+        if (matchDescriptors(descriptors_, prevDescriptors_, reverseMatches))
+        {
+            std::vector<cv::DMatch> crossCheckedMatches;
+            crossChecker_->filter(matches_, reverseMatches, crossCheckedMatches);
+            matches_ = std::move(crossCheckedMatches);
+        }
+    }
 
     //DESCRIPTOR FILTERING: DISTANCE FILTERING: TODO
 
