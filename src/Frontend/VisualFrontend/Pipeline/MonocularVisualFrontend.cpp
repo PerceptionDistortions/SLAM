@@ -213,6 +213,9 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         pnpResult))
     {
         frameRecord.status("pose_estimation_failed");
+
+        //PREV FRAME DATA NOT UPDATED ON FAILURE: TRACK MANAGER WAS NOT UPDATED WITH THIS FRAME,
+        //SO BOTH STAY ON THE LAST GOOD FRAME (UPDATING ONLY prev* CAUSED PnP trackNotFound CASCADE)
         return nullptr;
     }
     frameRecord.lap("pose");
@@ -515,6 +518,11 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
                 const LandmarkId landmarkId = nextLandmarkId_++;
                 auto landmark = std::make_shared<Landmark>(landmarkId, *pointWorld);
 
+                //ASSIGN DESCRIPTOR OF CURRENT-FRAME OBSERVATION (featureId = ROW IN descriptors_)
+                const int descriptorRow = static_cast<int>(currentObservation->featureId);
+                if (descriptorRow >= 0 && descriptorRow < descriptors_.rows)
+                    landmark->setDescriptor(descriptors_.row(descriptorRow));
+
                 if (mapManager_.addLandmark(landmark))
                 {
                     track->setLandmarkId(landmarkId);
@@ -787,7 +795,7 @@ bool MonocularVisualFrontend::estimateFramePose(
                 objectPoints,
                 imagePoints,
                 cameraMatrix_,
-                distCoeffs_,
+                cv::Mat(), //KEYPOINTS ALREADY UNDISTORTED (IMAGE UNDISTORTED BEFORE DETECTION): NO DISTORTION HERE
                 pnpResult) ||
             !pnpResult.success)
         {

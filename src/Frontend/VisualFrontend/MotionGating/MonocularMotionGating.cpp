@@ -29,14 +29,12 @@ bool convertToDouble(
 }
 }
 
-MonocularMotionGating::MonocularMotionGating(
-    const MonocularMotionGatingConfig& config)
+MonocularMotionGating::MonocularMotionGating(const MonocularMotionGatingConfig& config)
     : config_(config)
 {
 }
 
-MotionGatingResult MonocularMotionGating::evaluate(
-    const MotionGatingInput& input) const
+MotionGatingResult MonocularMotionGating::evaluate(const MotionGatingInput& input) const
 {
     MotionGatingResult result;
 

@@ -32,3 +32,13 @@ void Landmark::setValid(bool valid)
 {
     valid_ = valid;
 }
+
+const cv::Mat& Landmark::getDescriptor() const
+{
+    return descriptor_;
+}
+
+void Landmark::setDescriptor(const cv::Mat& descriptor)
+{
+    descriptor_ = descriptor.clone();
+}

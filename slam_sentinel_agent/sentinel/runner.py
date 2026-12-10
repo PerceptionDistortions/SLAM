@@ -46,7 +46,8 @@ class RunResult:
 def build(settings: Settings) -> BuildResult:
     start = time.monotonic()
     proc = subprocess.run(
-        ["cmake", "--build", str(settings.build_dir), "-j"],
+        # ONE JOB, LOW PRIORITY: 3.7 GiB SERVER FROZE ON PARALLEL BUILDS ("-j" ALONE = UNLIMITED JOBS)
+        ["nice", "-n", "10", "cmake", "--build", str(settings.build_dir), "-j1"],
         cwd=settings.project_root,
         capture_output=True,
         text=True,
