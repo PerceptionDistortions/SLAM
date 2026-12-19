@@ -180,15 +180,49 @@ void MonocularTrackManager::update(
     candidateMatchIndices.reserve(matches.size());
 
     
+    //TRACK OF A MATCH FROM PREV FRAME, nullptr IF INDEX OR TRACK IS MISSING
+    const auto previousTrackOf = [this](const cv::DMatch& match) -> const MonocularFeatureTrack*
+    {
+        if (match.queryIdx < 0 ||
+            static_cast<std::size_t>(match.queryIdx) >= previousFeatureTrackIds_.size()) return nullptr;
+        return getMonocularTrack(previousFeatureTrackIds_[match.queryIdx]);
+    };
+
+    //PNP TESTS ONLY LANDMARK TRACKS: ITS MASK HAS 0 FOR ALL OTHER MATCHES (NOT TESTED, NOT OUTLIERS)
+    //PNP MASK: EVERY INLIER BELONGS TO A LANDMARK TRACK. ESSENTIAL MATRIX INLIERS INCLUDE OTHER TRACKS
+    bool hasInlier = false;
+    bool onlyLandmarkInliers = true;
+    for (std::size_t i = 0; i < matches.size() && i < geometricInlierMask.size(); ++i)
+    {
+        if (geometricInlierMask[i] == 0) continue;
+        hasInlier = true;
+        const MonocularFeatureTrack* track = previousTrackOf(matches[i]);
+        if (track == nullptr || !track->getLandmarkId().has_value())
+        {
+            onlyLandmarkInliers = false;
+            break;
+        }
+    }
+    const bool isPnpMask = hasInlier && onlyLandmarkInliers;
+
     //TRACK ASSOCIATION CANDIDATES ONLY: NO NEW TRACK, NO STATE UPDATE, NO ASSIGNMENT
     //MULTIPLE COMMON MATCHES POSSIBLE
     //LOOP ON MATCHES: NOT FOR FIRST FRAME INIT
     for (std::size_t i = 0; i < matches.size(); ++i)
     {
         //GEOMETRIC MASK CHECK NOT POSSIBLE, SKIP THIS MATCH CHECK
-        if (i >= geometricInlierMask.size() ||geometricInlierMask[i] == 0){
+        if (i >= geometricInlierMask.size()){
             ++maskRejected;
             continue;
+        }
+
+        //MASK 0: REJECT, UNLESS PNP NEVER TESTED IT (TRACK WITHOUT LANDMARK): TRUST THE 2D MATCH
+        if (geometricInlierMask[i] == 0){
+            const MonocularFeatureTrack* track = isPnpMask ? previousTrackOf(matches[i]) : nullptr;
+            if (track == nullptr || track->getLandmarkId().has_value()){
+                ++maskRejected;
+                continue;
+            }
         }
         ++maskPassed;
 

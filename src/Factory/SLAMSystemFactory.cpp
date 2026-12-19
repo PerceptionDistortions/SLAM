@@ -239,15 +239,28 @@ std::unique_ptr<SLAMSystem> SLAMSystemFactory::createMonocular(const SystemConfi
     std::unique_ptr<ITrackManager> trackManager =
         std::make_unique<MonocularTrackManager>(config.visualTracks);
 
-    //MOTION GATING HARD DEFINED
-    std::unique_ptr<IMotionGating> motionGating =std::make_unique<MonocularMotionGating>();
+    //MOTION GATING: ALL THRESHOLDS FROM CONFIG
+    MonocularMotionGatingConfig motionGatingConfig;
+    motionGatingConfig.minCandidateMatches = visualConfig.eRansacMatchCount;
+    motionGatingConfig.minPnpCorrespondences = visualConfig.pnpMotionGatingMinCorrespondence;
+    motionGatingConfig.minPnpInlierRatio = visualConfig.pnpMotionGatingInlierRatio;
+    motionGatingConfig.minRansacInliers = visualConfig.eMotionGatingMinRansacInliers;
+    motionGatingConfig.minRansacInlierRatio = visualConfig.eMotionGatingMinInlierRatio;
+    motionGatingConfig.minRecoverPoseInliers = visualConfig.eMotionGatingMinRecoverPoseInliers;
+    motionGatingConfig.minCheiralityRatio = visualConfig.eMotionGatingMinCheiralityRatio;
+    motionGatingConfig.maxRotationDegrees = visualConfig.eMotionGatingMaxRotationDegrees;
+    motionGatingConfig.minTranslationNorm = visualConfig.eMotionGatingMinTranslationNorm;
+    motionGatingConfig.rotationOrthogonalityTolerance = visualConfig.motionGatingRotationOrthogonalityTolerance;
+    motionGatingConfig.maxPnpMeanReprojectionError = visualConfig.pnpMotionGatingMaxMeanReprojectionError;
+    motionGatingConfig.minPnpPositiveDepthCount = visualConfig.pnpMotionGatingMinPositiveDepthCount;
+    std::unique_ptr<IMotionGating> motionGating =std::make_unique<MonocularMotionGating>(motionGatingConfig);
 
     //PNP
     std::unique_ptr<IPnPAlgorithm> pnpRansac;
 
     if (config.pnp.pnpStrategy == "epnp")
     {
-        pnpRansac =std::make_unique<OpenCVEPnPRansac>(config.pnp);
+        pnpRansac =std::make_unique<OpenCVEPnPRansac>(config.pnp, visualConfig.pnpRansacMinInliers);
     }
     else
     {
@@ -293,6 +306,7 @@ std::unique_ptr<SLAMSystem> SLAMSystemFactory::createMonocular(const SystemConfi
             visualConfig,
             triangulationConfig,
             visualTrackConfig,
+            config.pnp,
             *cameraCalibration,
             std::move(featureDetectorDescriptor),
             std::move(featureMatcher),

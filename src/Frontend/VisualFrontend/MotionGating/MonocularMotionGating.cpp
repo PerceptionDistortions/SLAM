@@ -42,20 +42,25 @@ MotionGatingResult MonocularMotionGating::evaluate(const MotionGatingInput& inpu
     // Keep the stricter 2D-2D thresholds for essential-matrix estimation.
     const int minCandidateMatches =
         input.method == MotionEstimationType::PnP
-            ? 4
+            ? config_.minPnpCorrespondences
             : config_.minCandidateMatches;
     const int minRansacInliers =
         input.method == MotionEstimationType::PnP
-            ? 4
+            ? config_.minPnpCorrespondences
             : config_.minRansacInliers;
+    const double minRansacInlierRatio =
+        input.method == MotionEstimationType::PnP
+            ? config_.minPnpInlierRatio
+            : config_.minRansacInlierRatio;
 
     // --------------------------------------------------
     // 1. COMMON VALIDATION: CANDIDATE MATCHES
+    // 2. 2D 2D for EM and 2D 3D for PnP
+    // 3. COMING FROM CONFIGURATION: MIN CAND MATCHES
     // --------------------------------------------------
     if (input.candidateMatchCount < minCandidateMatches)
     {
-        result.failure =
-            MotionGatingFailure::InsufficientMatches;
+        result.failure =MotionGatingFailure::InsufficientMatches;
         return result;
     }
 
@@ -80,7 +85,7 @@ MotionGatingResult MonocularMotionGating::evaluate(const MotionGatingInput& inpu
         static_cast<double>(input.ransacInlierCount) /
         static_cast<double>(input.candidateMatchCount);
 
-    if (result.ransacInlierRatio < config_.minRansacInlierRatio)
+    if (result.ransacInlierRatio < minRansacInlierRatio)
     {
         result.failure =
             MotionGatingFailure::LowRansacInlierRatio;
@@ -131,28 +136,23 @@ MotionGatingResult MonocularMotionGating::evaluate(const MotionGatingInput& inpu
                 static_cast<double>(input.recoverPoseInlierCount) /
                 static_cast<double>(input.ransacInlierCount);
 
-            if (result.cheiralityRatio <
-                config_.minCheiralityRatio)
+            if (result.cheiralityRatio <config_.minCheiralityRatio)
             {
-                result.failure =
-                    MotionGatingFailure::LowCheiralityRatio;
+                result.failure =MotionGatingFailure::LowCheiralityRatio;
                 return result;
             }
 
             // Relative translation must have a valid direction.
             if (!isValidTranslation(input.translation))
             {
-                result.failure =
-                    MotionGatingFailure::InvalidTranslation;
+                result.failure =MotionGatingFailure::InvalidTranslation;
                 return result;
             }
 
             // Reject implausibly large relative rotations.
-            if (result.rotationDegrees >
-                config_.maxRotationDegrees)
+            if (result.rotationDegrees >config_.maxRotationDegrees)
             {
-                result.failure =
-                    MotionGatingFailure::ExcessiveRotation;
+                result.failure = MotionGatingFailure::ExcessiveRotation;
                 return result;
             }
 
@@ -178,10 +178,8 @@ MotionGatingResult MonocularMotionGating::evaluate(const MotionGatingInput& inpu
             }
 
             // Validate positive-depth PnP inliers.
-            if (input.positiveDepthCount <
-                    config_.minPnpPositiveDepthCount ||
-                input.positiveDepthCount >
-                    input.ransacInlierCount)
+            if (input.positiveDepthCount <config_.minPnpPositiveDepthCount ||
+                input.positiveDepthCount >input.ransacInlierCount)
             {
                 result.failure = MotionGatingFailure::InvalidPose;
                 return result;
@@ -211,19 +209,12 @@ MotionGatingResult MonocularMotionGating::evaluate(const MotionGatingInput& inpu
     return result;
 }
 
-bool MonocularMotionGating::isValidRotation(
-    const cv::Mat& rotation) const
+bool MonocularMotionGating::isValidRotation(const cv::Mat& rotation) const
 {
-    if (rotation.rows != 3 || rotation.cols != 3)
-    {
-        return false;
-    }
+    if (rotation.rows != 3 || rotation.cols != 3) return false;
 
     cv::Mat R;
-    if (!convertToDouble(rotation, R))
-    {
-        return false;
-    }
+    if (!convertToDouble(rotation, R)) return false;
 
     const cv::Mat identity = cv::Mat::eye(3, 3, CV_64F);
     const cv::Mat orthogonalityError =
@@ -234,29 +225,19 @@ bool MonocularMotionGating::isValidRotation(
 
     const double determinant = cv::determinant(R);
 
-    return error <=
-               config_.rotationOrthogonalityTolerance &&
+    return error <= config_.rotationOrthogonalityTolerance &&
            std::abs(determinant - 1.0) <=
                config_.rotationOrthogonalityTolerance;
 }
 
-bool MonocularMotionGating::isValidTranslation(
-    const cv::Mat& translation) const
+bool MonocularMotionGating::isValidTranslation(const cv::Mat& translation) const
 {
-    if (translation.empty() ||
-        translation.total() != 3)
-    {
-        return false;
-    }
+    if (translation.empty() || translation.total() != 3) return false;
 
     cv::Mat t;
-    if (!convertToDouble(translation, t))
-    {
-        return false;
-    }
-
-    return cv::norm(t, cv::NORM_L2) >
-           config_.minTranslationNorm;
+    if (!convertToDouble(translation, t)) return false;
+    return cv::norm(t, cv::NORM_L2) > config_.minTranslationNorm;
+           
 }
 
 double MonocularMotionGating::computeRotationDegrees(

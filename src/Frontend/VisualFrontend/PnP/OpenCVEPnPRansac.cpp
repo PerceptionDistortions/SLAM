@@ -11,8 +11,9 @@ OpenCVEPnPRansac::OpenCVEPnPRansac()
 {
 }
 
-OpenCVEPnPRansac::OpenCVEPnPRansac(const PnpConfig& config)
-    : config_(config)
+OpenCVEPnPRansac::OpenCVEPnPRansac(const PnpConfig& config, int minInliers)
+    : config_(config),
+      minInliers_(minInliers)
 {
 }
 
@@ -112,7 +113,7 @@ bool OpenCVEPnPRansac::estimate(
     result.inlierCount =
         static_cast<int>(result.inlierIndices.size());
 
-    if (result.inlierCount < 4)
+    if (result.inlierCount < minInliers_)
     {
         result = PnPResult{};
         return false;

@@ -102,9 +102,27 @@ visual_frontend:
   #RANSAC
   recover_pose_distance_threshold: 1e6
 
+  #POSE ESTIMATION
+  e_ransac_confidence: 0.999
+  e_ransac_max_epipolar_error_px: 1.0
+  e_ransac_min_matches: 5
+  e_ransac_min_inliers: 5
+  e_recover_pose_min_matches: 5
+  pnp_ransac_min_inliers: 4
+
   #MOTION GATING
   e_ransac_match_count: 30
-  pnp_ransac_count: 5
+  pnp_motion_gating_min_correspondence: 5
+  pnp_motion_gating_inlier_ratio: 0.25
+  e_motion_gating_min_ransac_inliers: 20
+  e_motion_gating_min_inlier_ratio: 0.25
+  e_motion_gating_min_recover_pose_inliers: 15
+  e_motion_gating_min_cheirality_ratio: 0.35
+  e_motion_gating_max_rotation_degrees: 90.0
+  e_motion_gating_min_translation_norm: 1e-8
+  motion_gating_rotation_orthogonality_tolerance: 1e-3
+  pnp_motion_gating_max_mean_reprojection_error: 3.0
+  pnp_motion_gating_min_positive_depth_count: 4
 
 track_management:
   tentative_age: 20

@@ -17,6 +17,7 @@ MonocularVisualFrontend::MonocularVisualFrontend(
     const VisualFrontendConfigs& config,
     const TriangulationConfig& triangulationConfig,
     const VisualTrackConfig& visualTrackConfig,
+    const PnpConfig& pnpConfig,
     const CameraCalibration& cameraCalibration,
     std::unique_ptr<IFeatureDetectorDescriptor> featureDetector,
     std::unique_ptr<IFeatureMatcher> featureMatcher,
@@ -46,6 +47,7 @@ MonocularVisualFrontend::MonocularVisualFrontend(
           mapManager),
       config_(config),triangulationConfig_(triangulationConfig),
       trackConfig_(visualTrackConfig),
+      pnpConfig_(pnpConfig),
       cameraCalibration_(cameraCalibration),
       cameraId_(std::move(camId)),
       parallaxChecker_(std::make_unique<MonocularParallaxChecker>(0.3)),
@@ -177,7 +179,7 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     //COUNT LANDMARKS AND DECIDE BETWEEN ESSENTIAL MATRIC VS RANSAC
     //IF E: NO BASELINE CHECK WITH NORMALIZED ARBITRARY SCALE
     std::cout<<"Landmarks count: "<<mapManager_.getLandmarkCount()<<std::endl;// SELECT POSE ESTIMATION METHOD BASED ON MAP LANDMARK COUNT
-    const bool usePnP = mapManager_.getLandmarkCount() >= 20;
+    const bool usePnP = mapManager_.getLandmarkCount() >= static_cast<std::size_t>(pnpConfig_.minimumLandmarkPnp);
     frameRecord.set("mode", usePnP ? "pnp" : "essential");
     frameRecord.set("map_landmarks", mapManager_.getLandmarkCount());
 
@@ -563,7 +565,20 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     prevKeypoints_ = keypoints_;
     prevDescriptors_ = descriptors_.clone();
     prevFrameId_ = currentFrameId;
-    if (currFramePose_.valid) prevFramePose_ = currFramePose_;
+
+    //POSE ESTIMATION AFTER LANDMARK DETERMINATION: OK
+    if (currFramePose_.valid)
+    {
+        //SAVE THE MOTION ONLY IF BOTH POSES WERE ACCEPTED
+        if (prevPoseReliable_)
+        {
+            const Eigen::Matrix3d Rcw = prevFramePose_.worldFromCameraRotation.transpose();
+            lastGoodMotion_.linear() = Rcw * currFramePose_.worldFromCameraRotation;
+            lastGoodMotion_.translation() = Rcw * (currFramePose_.positionWorld - prevFramePose_.positionWorld);
+        }
+        prevFramePose_ = currFramePose_;
+        prevPoseReliable_ = true;
+    }
 
     // return nullptr; //REMOVE LATER
 
@@ -788,7 +803,7 @@ bool MonocularVisualFrontend::estimateFramePose(
             record->set("pnp_correspondences", objectPoints.size());
 
         if (!pnpRansac_ ||
-            objectPoints.size() < 6 ||
+            objectPoints.size() < static_cast<std::size_t>(pnpConfig_.pnpMinCorrespondence) ||
             objectPoints.size() != imagePoints.size() ||
             objectPoints.size() != pnpMatchIndices.size() ||
             !pnpRansac_->estimate(
@@ -801,7 +816,7 @@ bool MonocularVisualFrontend::estimateFramePose(
         {
             std::cerr << "PnP pose estimation failed." << std::endl;
             if (auto* record = telemetry::currentFrame())
-                record->set("fail_reason", objectPoints.size() < 6 ? "pnp_too_few_correspondences" : "pnp_solver_failed");
+                record->set("fail_reason", objectPoints.size() < static_cast<std::size_t>(pnpConfig_.pnpMinCorrespondence) ? "pnp_too_few_correspondences" : "pnp_solver_failed");
             return false;
         }
 
@@ -862,6 +877,10 @@ bool MonocularVisualFrontend::estimateFramePose(
                 keypoints_,
                 validMatches,
                 cameraMatrix_,
+                config_.eRansacConfidence,
+                config_.eRansacMaxEpipolarErrorPx,
+                config_.eRansacMinMatches,
+                config_.eRansacMinInliers,
                 essentialMatrix,
                 inlierMask))
         {
@@ -877,6 +896,8 @@ bool MonocularVisualFrontend::estimateFramePose(
                 points2,
                 cameraMatrix_,
                 inlierMask,
+                config_.recoverPoseDistanceThreshold,
+                config_.eRecoverPoseMinMatches,
                 R,
                 t,
                 poseInlierMask))
@@ -1020,10 +1041,16 @@ bool MonocularVisualFrontend::evaluateMotionGating(
     const PnPResult& pnpResult,
     FrameId currentFrameId)
 {
+    //A DATA STRUCTURE TO HOLD ALL THE REQUIRED INFORMATION FOR MOTION GATING
+    //CALCULATE IT AND PASS TO ACTUAL MOTION GATING FUNCTION
+    //CURRENT FUNCTION IS ONLY FOR DATA COLLECTION AND PREPARATION
     MotionGatingInput gatingInput;
 
-    gatingInput.candidateMatchCount =
-        static_cast<int>(validMatches.size());
+    //WE NEED MATCH COUNT FOR RANSAC TYPES AND MASKS FINAL
+    //WILL BE DONE FOR BOTH PNP AND ESSENTIAL MATRIX
+    gatingInput.candidateMatchCount = usePnP
+    ? pnpResult.candidateCount                 // 2D-3D correspondences fed to PnP
+    : static_cast<int>(validMatches.size());   // 2D-2D matches fed to E-RANSAC
 
     cv::Mat ransacMask = inlierMask.reshape(1, 1);
 
@@ -1035,9 +1062,7 @@ bool MonocularVisualFrontend::evaluateMotionGating(
         return false;
     }
 
-    gatingInput.ransacInlierCount =
-        cv::countNonZero(ransacMask);
-
+    gatingInput.ransacInlierCount =cv::countNonZero(ransacMask);
     gatingInput.rotation = R;
     gatingInput.translation = t;
 
@@ -1056,8 +1081,7 @@ bool MonocularVisualFrontend::evaluateMotionGating(
         gatingInput.recoverPoseInlierCount = cv::countNonZero(finalMask);
     }
 
-    const MotionGatingResult gatingResult =
-        motionGating_->evaluate(gatingInput);
+    const MotionGatingResult gatingResult =motionGating_->evaluate(gatingInput);
 
     if (!gatingResult.accepted)
     {
@@ -1077,10 +1101,12 @@ bool MonocularVisualFrontend::evaluateMotionGating(
         prevDescriptors_ = descriptors_.clone();
         prevFrameId_ = currentFrameId;
 
-        if (currFramePose_.valid)
-        {
-            prevFramePose_ = currFramePose_;
-        }
+        //NEVER STORE THE REJECTED POSE: PREDICT BY REPEATING THE LAST GOOD MOTION
+        prevFramePose_.positionWorld +=
+            prevFramePose_.worldFromCameraRotation * lastGoodMotion_.translation();
+        prevFramePose_.worldFromCameraRotation =
+            prevFramePose_.worldFromCameraRotation * lastGoodMotion_.linear();
+        prevPoseReliable_ = false;
 
         return false;
     }
@@ -1095,6 +1121,9 @@ MonocularVisualFrontend::parallaxBaselineCheck(FrameId currentFrameId, bool useP
 {
     //RETURN RESULT
     std::vector<TrackId> triangulationCandidates;
+
+    //PREVIOUS POSE IS ONLY PREDICTED: DO NOT TRIANGULATE FROM IT
+    if (!prevPoseReliable_) return triangulationCandidates;
 
     if (!prevFramePose_.valid ||!currFramePose_.valid ||!parallaxChecker_)
     {
@@ -1375,9 +1404,7 @@ bool MonocularVisualFrontend::matchTriangulatedFeatures(
     }
 
     // 6. Check reprojection error.
-    const double reprojectionError =
-        (projectedPixel - observedPixel).norm();
-
+    const double reprojectionError =(projectedPixel - observedPixel).norm();
     return std::isfinite(reprojectionError) &&
            reprojectionError <= MAX_REPROJECTION_ERROR_PX;
 }

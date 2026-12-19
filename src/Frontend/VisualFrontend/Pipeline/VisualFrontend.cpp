@@ -238,13 +238,17 @@ bool VisualFrontend::estimateEssentialMatrixRANSAC(
     const std::vector<cv::KeyPoint>& currKeypoints,
     const std::vector<cv::DMatch>& matches,
     const cv::Mat& cameraMatrix,
+    double ransacConfidence,
+    double maxEpipolarErrorPx,
+    int minMatches,
+    int minInliers,
     cv::Mat& essentialMatrix,
     cv::Mat& inlierMask)
 {
     essentialMatrix.release();
     inlierMask.release();
 
-    if (matches.size() < 5 || cameraMatrix.empty()) {
+    if (matches.size() < static_cast<std::size_t>(minMatches) || cameraMatrix.empty()) {
         std::cerr << "Essential matrix: insufficient matches or calibration."
                   << std::endl;
         return false;
@@ -271,7 +275,7 @@ bool VisualFrontend::estimateEssentialMatrixRANSAC(
             currKeypoints[match.trainIdx].pt);
     }
 
-    if (points1.size() < 5) {
+    if (points1.size() < static_cast<std::size_t>(minMatches)) {
         std::cerr << "Essential matrix: insufficient valid correspondences."
                   << std::endl;
         return false;
@@ -282,8 +286,8 @@ bool VisualFrontend::estimateEssentialMatrixRANSAC(
         points2,
         cameraMatrix,
         cv::RANSAC,
-        0.999,  // RANSAC confidence
-        1.0,    // Maximum epipolar error in pixels
+        ransacConfidence,    // RANSAC confidence
+        maxEpipolarErrorPx,  // Maximum epipolar error in pixels
         inlierMask
     );
 
@@ -301,7 +305,7 @@ bool VisualFrontend::estimateEssentialMatrixRANSAC(
               << ", ratio: " << inlierRatio
               << std::endl;
 
-    if (inlierCount < 5) {
+    if (inlierCount < minInliers) {
         std::cerr << "Essential matrix: too few inliers."
                   << std::endl;
         return false;
@@ -317,6 +321,8 @@ bool VisualFrontend::recoverRelativePose(
     const std::vector<cv::Point2f>& points2,
     const cv::Mat& cameraMatrix,
     const cv::Mat& ransacInlierMask,
+    double distanceThreshold,
+    int minMatches,
     cv::Mat& R,
     cv::Mat& t,
     cv::Mat& poseInlierMask)
@@ -332,7 +338,7 @@ bool VisualFrontend::recoverRelativePose(
         essentialMatrix.cols != 3 ||
         cameraMatrix.empty() ||
         points1.size() != points2.size() ||
-        points1.size() < 5 ||
+        points1.size() < static_cast<std::size_t>(minMatches) ||
         ransacInlierMask.total() != points1.size())
     {
         std::cerr << "RecoverPose: invalid inputs." << std::endl;
@@ -343,9 +349,8 @@ bool VisualFrontend::recoverRelativePose(
     // recoverPose modifies the output mask in place.
     poseInlierMask = ransacInlierMask.clone();
 
-    // Diagnostic experiment: test whether the default distance
-    // threshold is rejecting otherwise valid points.
-    constexpr double DISTANCE_THRESHOLD = 1e6;
+    // Distance threshold for recoverPose's cheirality check (from config).
+    const double DISTANCE_THRESHOLD = distanceThreshold;
 
     const int inlierCount = cv::recoverPose(
         essentialMatrix,

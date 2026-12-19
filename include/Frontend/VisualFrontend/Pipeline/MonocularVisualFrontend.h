@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Eigen/Geometry>
+
 #include<unordered_set>
 
 #include "Frontend/VisualFrontend/Pipeline/VisualFrontend.h"
@@ -12,6 +14,7 @@
 #include "Configuration/NewConfigs/VisualFrontendConfigs.h"
 #include "Configuration/NewConfigs/TriangulationConfig.h"
 #include"Configuration/NewConfigs/VisualTrackConfig.h"
+#include "Configuration/NewConfigs/PnpConfig.h"
 #include "Backend/VisualFrontend/EssentialMatrixOptimization.h"
 #include "Backend/VisualFrontend/PoseOnlyOptimization.h"
 #include "Backend/Solver/OptimizationSolver.h"
@@ -24,6 +27,7 @@ public:
     const VisualFrontendConfigs& config,
     const TriangulationConfig& triangulationConfig,
     const VisualTrackConfig& visualTrackConfig,
+    const PnpConfig& pnpConfig,
     const CameraCalibration& cameraCalibration,
     std::unique_ptr<IFeatureDetectorDescriptor> featureDetector,
     std::unique_ptr<IFeatureMatcher> featureMatcher,
@@ -62,6 +66,7 @@ private:
     const VisualFrontendConfigs& config_;
     const TriangulationConfig& triangulationConfig_;
     const VisualTrackConfig trackConfig_;
+    const PnpConfig pnpConfig_;
     
     // CAMERA CALIBRATION PASSED IN CONSRTRUCTOR, Camera Id
     std::string cameraId_;
@@ -75,6 +80,10 @@ private:
     cv::Mat prevDescriptors_;
     bool hasPrevFrame_ = false;
     CameraPose prevFramePose_;
+
+    //FALSE WHEN prevFramePose_ IS ONLY PREDICTED (LAST FRAME REJECTED BY MOTION GATING)
+    bool prevPoseReliable_{true};
+    Eigen::Isometry3d lastGoodMotion_{Eigen::Isometry3d::Identity()};
 
     //CURRENT FRAME DATA
     std::vector<cv::KeyPoint> keypoints_;

@@ -127,6 +127,10 @@ protected:
         const std::vector<cv::KeyPoint>& currKeypoints,
         const std::vector<cv::DMatch>& matches,
         const cv::Mat& cameraMatrix,
+        double ransacConfidence,
+        double maxEpipolarErrorPx,
+        int minMatches,
+        int minInliers,
         cv::Mat& essentialMatrix,
         cv::Mat& inlierMask);
 
@@ -137,6 +141,8 @@ protected:
         const std::vector<cv::Point2f>& points2,
         const cv::Mat& cameraMatrix,
         const cv::Mat& ransacInlierMask,
+        double distanceThreshold,
+        int minMatches,
         cv::Mat& R,
         cv::Mat& t,
         cv::Mat& poseInlierMask);

@@ -19,6 +19,10 @@ struct MonocularMotionGatingConfig
     double minTranslationNorm = 1e-8;
     double rotationOrthogonalityTolerance = 1e-3;
 
+    // PnP: minimum 2D-3D correspondences and RANSAC inliers, minimum inlier ratio.
+    int minPnpCorrespondences = 4;
+    double minPnpInlierRatio = 0.25;
+
     double maxPnpMeanReprojectionError = 3.0;
     int minPnpPositiveDepthCount = 4;
 };

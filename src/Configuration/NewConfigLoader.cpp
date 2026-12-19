@@ -401,14 +401,79 @@ VisualFrontendConfigs NewConfigLoader::parseVisualFrontend(
         node, "recover_pose_distance_threshold",
         config.recoverPoseDistanceThreshold);
 
+    // POSE ESTIMATION
+    config.eRansacConfidence = readOrDefault(
+        node, "e_ransac_confidence",
+        config.eRansacConfidence);
+
+    config.eRansacMaxEpipolarErrorPx = readOrDefault(
+        node, "e_ransac_max_epipolar_error_px",
+        config.eRansacMaxEpipolarErrorPx);
+
+    config.eRansacMinMatches = readOrDefault(
+        node, "e_ransac_min_matches",
+        config.eRansacMinMatches);
+
+    config.eRansacMinInliers = readOrDefault(
+        node, "e_ransac_min_inliers",
+        config.eRansacMinInliers);
+
+    config.eRecoverPoseMinMatches = readOrDefault(
+        node, "e_recover_pose_min_matches",
+        config.eRecoverPoseMinMatches);
+
+    config.pnpRansacMinInliers = readOrDefault(
+        node, "pnp_ransac_min_inliers",
+        config.pnpRansacMinInliers);
+
     // MOTION GATING
     config.eRansacMatchCount = readOrDefault(
         node, "e_ransac_match_count",
         config.eRansacMatchCount);
 
-    config.pnpRansacCount = readOrDefault(
-        node, "pnp_ransac_count",
-        config.pnpRansacCount);
+    config.pnpMotionGatingMinCorrespondence = readOrDefault(
+        node, "pnp_motion_gating_min_correspondence",
+        config.pnpMotionGatingMinCorrespondence);
+
+    config.pnpMotionGatingInlierRatio = readOrDefault(
+        node, "pnp_motion_gating_inlier_ratio",
+        config.pnpMotionGatingInlierRatio);
+
+    config.eMotionGatingMinRansacInliers = readOrDefault(
+        node, "e_motion_gating_min_ransac_inliers",
+        config.eMotionGatingMinRansacInliers);
+
+    config.eMotionGatingMinInlierRatio = readOrDefault(
+        node, "e_motion_gating_min_inlier_ratio",
+        config.eMotionGatingMinInlierRatio);
+
+    config.eMotionGatingMinRecoverPoseInliers = readOrDefault(
+        node, "e_motion_gating_min_recover_pose_inliers",
+        config.eMotionGatingMinRecoverPoseInliers);
+
+    config.eMotionGatingMinCheiralityRatio = readOrDefault(
+        node, "e_motion_gating_min_cheirality_ratio",
+        config.eMotionGatingMinCheiralityRatio);
+
+    config.eMotionGatingMaxRotationDegrees = readOrDefault(
+        node, "e_motion_gating_max_rotation_degrees",
+        config.eMotionGatingMaxRotationDegrees);
+
+    config.eMotionGatingMinTranslationNorm = readOrDefault(
+        node, "e_motion_gating_min_translation_norm",
+        config.eMotionGatingMinTranslationNorm);
+
+    config.motionGatingRotationOrthogonalityTolerance = readOrDefault(
+        node, "motion_gating_rotation_orthogonality_tolerance",
+        config.motionGatingRotationOrthogonalityTolerance);
+
+    config.pnpMotionGatingMaxMeanReprojectionError = readOrDefault(
+        node, "pnp_motion_gating_max_mean_reprojection_error",
+        config.pnpMotionGatingMaxMeanReprojectionError);
+
+    config.pnpMotionGatingMinPositiveDepthCount = readOrDefault(
+        node, "pnp_motion_gating_min_positive_depth_count",
+        config.pnpMotionGatingMinPositiveDepthCount);
 
     return config;
 }

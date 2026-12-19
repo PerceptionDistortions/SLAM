@@ -7,7 +7,7 @@ class OpenCVEPnPRansac final : public IPnPAlgorithm
 public:
     OpenCVEPnPRansac();
 
-    explicit OpenCVEPnPRansac(const PnpConfig& config);
+    OpenCVEPnPRansac(const PnpConfig& config, int minInliers);
 
     bool estimate(
         const std::vector<cv::Point3f>& objectPoints,
@@ -18,4 +18,5 @@ public:
 
 private:
     PnpConfig config_;
+    int minInliers_{4};
 };
