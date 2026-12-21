@@ -120,6 +120,17 @@ MapManager::getLandmark(LandmarkId id) const
     return it->second;
 }
 
+//SNAPSHOT OF ALL LANDMARKS: USED BY PNP PROJECTION MATCHING
+std::vector<std::shared_ptr<Landmark>> MapManager::getAllLandmarks() const
+{
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    std::vector<std::shared_ptr<Landmark>> result;
+    result.reserve(landmarks_.size());
+    for (const auto& entry : landmarks_)
+        if (entry.second) result.push_back(entry.second);
+    return result;
+}
+
 bool MapManager::removeLandmark(LandmarkId id)
 {
     std::vector<std::shared_ptr<Keyframe>> keyframes;

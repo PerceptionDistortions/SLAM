@@ -22,10 +22,12 @@ public:
     [[nodiscard]] virtual std::vector<TrackId> getTrackIds() const = 0;
 
     //UPDATES TRACKS
+    //isPnpMask: MASK COMES FROM PNP (ONLY LANDMARK TRACKS TESTED), FALSE FOR ESSENTIAL MATRIX
     virtual void update(
     const std::vector<FeatureObservation>& currentObservations,
     const std::vector<cv::DMatch>& matches,
-    const std::vector<std::uint8_t>& geometricInlierMask) = 0;
+    const std::vector<std::uint8_t>& geometricInlierMask,
+    bool isPnpMask = false) = 0;
 
     //TRIANGULATED
     virtual bool markTriangulated(TrackId trackId) = 0;

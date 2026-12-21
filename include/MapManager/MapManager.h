@@ -27,6 +27,7 @@ public:
 
     bool addLandmark(std::shared_ptr<Landmark> landmark);
     std::shared_ptr<Landmark> getLandmark(LandmarkId id) const;
+    std::vector<std::shared_ptr<Landmark>> getAllLandmarks() const;
     bool removeLandmark(LandmarkId id);
 
     // Map statistics

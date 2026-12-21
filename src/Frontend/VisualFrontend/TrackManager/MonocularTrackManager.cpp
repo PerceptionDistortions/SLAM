@@ -138,7 +138,8 @@ bool MonocularTrackManager::appendObservation(MonocularFeatureTrack& track,
 void MonocularTrackManager::update(
     const std::vector<FeatureObservation>& currentObservations, //all feature obs
     const std::vector<cv::DMatch>& matches, //all success match between frames
-    const std::vector<std::uint8_t>& geometricInlierMask)
+    const std::vector<std::uint8_t>& geometricInlierMask,
+    bool isPnpMask)
 {
     //COUNT OF TOTAL FEATURE OBSERVATIONS
     const std::size_t currentCount = currentObservations.size();
@@ -189,21 +190,8 @@ void MonocularTrackManager::update(
     };
 
     //PNP TESTS ONLY LANDMARK TRACKS: ITS MASK HAS 0 FOR ALL OTHER MATCHES (NOT TESTED, NOT OUTLIERS)
-    //PNP MASK: EVERY INLIER BELONGS TO A LANDMARK TRACK. ESSENTIAL MATRIX INLIERS INCLUDE OTHER TRACKS
-    bool hasInlier = false;
-    bool onlyLandmarkInliers = true;
-    for (std::size_t i = 0; i < matches.size() && i < geometricInlierMask.size(); ++i)
-    {
-        if (geometricInlierMask[i] == 0) continue;
-        hasInlier = true;
-        const MonocularFeatureTrack* track = previousTrackOf(matches[i]);
-        if (track == nullptr || !track->getLandmarkId().has_value())
-        {
-            onlyLandmarkInliers = false;
-            break;
-        }
-    }
-    const bool isPnpMask = hasInlier && onlyLandmarkInliers;
+    //isPnpMask IS PASSED BY THE CALLER: A PNP MASK MAY HAVE ZERO INLIERS (LANDMARKS MATCHED DIRECTLY,
+    //NOT THROUGH PREV-FRAME MATCHES), SO IT CANNOT BE INFERRED FROM THE MASK CONTENT
 
     //TRACK ASSOCIATION CANDIDATES ONLY: NO NEW TRACK, NO STATE UPDATE, NO ASSIGNMENT
     //MULTIPLE COMMON MATCHES POSSIBLE

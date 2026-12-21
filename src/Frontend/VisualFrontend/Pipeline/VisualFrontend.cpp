@@ -268,11 +268,8 @@ bool VisualFrontend::estimateEssentialMatrixRANSAC(
             continue;
         }
 
-        points1.push_back(
-            prevKeypoints[match.queryIdx].pt);
-
-        points2.push_back(
-            currKeypoints[match.trainIdx].pt);
+        points1.push_back(prevKeypoints[match.queryIdx].pt);
+        points2.push_back(currKeypoints[match.trainIdx].pt);
     }
 
     if (points1.size() < static_cast<std::size_t>(minMatches)) {

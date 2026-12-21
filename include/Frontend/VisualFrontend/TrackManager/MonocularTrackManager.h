@@ -36,7 +36,8 @@ public:
     void update(
         const std::vector<FeatureObservation>& currentObservations,
         const std::vector<cv::DMatch>& matches,
-        const std::vector<std::uint8_t>& geometricInlierMask);
+        const std::vector<std::uint8_t>& geometricInlierMask,
+        bool isPnpMask = false) override;
 
     // SUCCESSFUL TRIANGULATION
     bool markTriangulated(TrackId trackId) override;
@@ -89,6 +90,7 @@ private:
     std::vector<TrackId> previousFeatureTrackIds_;
     std::vector<TrackId> currentFeatureTrackIds_;
 
+//TRACK MANAGEMENT PARAMETERS: FROM CONFIGURATION FILE
 private:
     //TENTATIVE LIFE CYCLE: FROM CONFIG
     int tentative_max_misses{2};

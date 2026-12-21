@@ -57,23 +57,26 @@ public:
     //CORRECT THE PREVIOUS FRAME POSE FROM ESTIMATOR
     void setPreviousFramePose(const Eigen::Vector3d& position, const Eigen::Quaterniond& orientation);
 
+//CALIBRATION AND CONSTRUCTOR OPERATION
 private:
-    //FRAME ID COUNTER
-    FrameId nextFrameId_{0};
-    FrameId prevFrameId_{0};
-
     //CONFIGURATION FILES
     const VisualFrontendConfigs& config_;
     const TriangulationConfig& triangulationConfig_;
     const VisualTrackConfig trackConfig_;
     const PnpConfig pnpConfig_;
-    
+
     // CAMERA CALIBRATION PASSED IN CONSRTRUCTOR, Camera Id
     std::string cameraId_;
     CameraCalibration cameraCalibration_;
     cv::Mat cameraMatrix_;
     cv::Mat distCoeffs_;
     void initializeCalibration();
+
+//FRAME HANDLING
+private:
+    //FRAME ID COUNTER
+    FrameId nextFrameId_{0};
+    FrameId prevFrameId_{0};
     
     //PREVIOUS FRAME DATA
     std::vector<cv::KeyPoint> prevKeypoints_;
@@ -84,6 +87,11 @@ private:
     //FALSE WHEN prevFramePose_ IS ONLY PREDICTED (LAST FRAME REJECTED BY MOTION GATING)
     bool prevPoseReliable_{true};
     Eigen::Isometry3d lastGoodMotion_{Eigen::Isometry3d::Identity()};
+
+    //LAST FRAME ACCEPTED BY MOTION GATING: ID AND POSE ALWAYS BELONG TO THE SAME FRAME
+    FrameId lastValidFrameId_{0};
+    CameraPose lastValidPose_;
+    bool emFromLastValid_{false}; //TRUE WHEN EM USES THE LAST VALID FRAME INSTEAD OF THE PREVIOUS ONE
 
     //CURRENT FRAME DATA
     std::vector<cv::KeyPoint> keypoints_;
@@ -122,6 +130,12 @@ private:
         cv::Mat& poseInlierMask,
         PnPResult& pnpResult);
 
+    //EM AFTER A REJECTED FRAME: SWITCH EM INPUT TO THE LAST VALID FRAME (FALSE IF TOO FEW MATCHES)
+    bool useLastValidFrameForEM(
+        std::vector<cv::Point2f>& points1,
+        std::vector<cv::Point2f>& points2,
+        std::vector<cv::DMatch>& validMatches) const;
+
     void buildValidCorrespondences(
         std::vector<cv::Point2f>& points1,
         std::vector<cv::Point2f>& points2,
@@ -130,7 +144,8 @@ private:
     std::vector<std::uint8_t> initialTrackUpdate(
         const cv::Mat& finalMask,
         const std::vector<cv::DMatch>& validMatches,
-        FrameId currentFrameId);
+        FrameId currentFrameId,
+        bool usePnP);
 
     bool evaluateMotionGating(
         const std::vector<cv::DMatch>& validMatches,
