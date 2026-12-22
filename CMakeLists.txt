@@ -96,6 +96,7 @@ add_executable(slam_app
     src/Frontend/VisualFrontend/PnP/OpenCVEPnPRansac.cpp
     src/Frontend/VisualFrontend/Parallax/MonocularParallaxChecker.cpp
     src/Frontend/VisualFrontend/Baseline/MonocularBaselineChecker.cpp
+    src/Frontend/VisualFrontend/LandmarkVisibility/LandmarkVisibility.cpp
 
     # SLAM System
     src/SLAMSystem/MonocularEKFSLAMSystem.cpp

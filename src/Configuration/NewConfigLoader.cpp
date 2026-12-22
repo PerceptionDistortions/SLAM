@@ -475,6 +475,15 @@ VisualFrontendConfigs NewConfigLoader::parseVisualFrontend(
         node, "pnp_motion_gating_min_positive_depth_count",
         config.pnpMotionGatingMinPositiveDepthCount);
 
+    // CAMERA IMAGE FOR LANDMARK FILTERING
+    config.imageResolutionWidth = readOrDefault(
+        node, "image_resolution_width",
+        config.imageResolutionWidth);
+
+    config.imageResolutionHeight = readOrDefault(
+        node, "image_resolution_height",
+        config.imageResolutionHeight);
+
     return config;
 }
 

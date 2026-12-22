@@ -308,6 +308,7 @@ std::unique_ptr<SLAMSystem> SLAMSystemFactory::createMonocular(const SystemConfi
             visualTrackConfig,
             config.pnp,
             *cameraCalibration,
+            cv::Size(visualConfig.imageResolutionWidth, visualConfig.imageResolutionHeight),
             std::move(featureDetectorDescriptor),
             std::move(featureMatcher),
             std::move(motionBlurChecker),

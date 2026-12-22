@@ -29,6 +29,7 @@ public:
     const VisualTrackConfig& visualTrackConfig,
     const PnpConfig& pnpConfig,
     const CameraCalibration& cameraCalibration,
+    const cv::Size& imageResolution,
     std::unique_ptr<IFeatureDetectorDescriptor> featureDetector,
     std::unique_ptr<IFeatureMatcher> featureMatcher,
     std::unique_ptr<IMotionBlurChecker> motionBlurChecker,
@@ -70,6 +71,7 @@ private:
     CameraCalibration cameraCalibration_;
     cv::Mat cameraMatrix_;
     cv::Mat distCoeffs_;
+    cv::Size imageResolution_;   // image width/height from config, for landmark visibility
     void initializeCalibration();
 
 //FRAME HANDLING

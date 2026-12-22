@@ -54,4 +54,8 @@ struct VisualFrontendConfigs
     double motionGatingRotationOrthogonalityTolerance{1e-3};
     double pnpMotionGatingMaxMeanReprojectionError{3.0};
     int pnpMotionGatingMinPositiveDepthCount{4};
+
+    // CAMERA IMAGE FOR LANDMARK FILTERING (0 = not set)
+    int imageResolutionWidth{0};
+    int imageResolutionHeight{0};
 };

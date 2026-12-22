@@ -124,6 +124,10 @@ visual_frontend:
   pnp_motion_gating_max_mean_reprojection_error: 3.0
   pnp_motion_gating_min_positive_depth_count: 4
 
+  #CAMERA IMAGE FOR LANDMARK FILTERING
+  image_resolution_width: 752
+  image_resolution_height: 480
+
 track_management:
   tentative_age: 20
   tentative_max_miss: 3
