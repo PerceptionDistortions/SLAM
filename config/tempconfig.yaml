@@ -216,7 +216,7 @@ backend:
 
   #CERES: MONOCULAR POSE ONLY BA
   monocular_pose_only_ceres_max_num_iterations: 20
-  monocular_pose_only_ceres_max_solver_time_seconds: 0.05
+  monocular_pose_only_ceres_max_solver_time_seconds: 0.01 #POSE-ONLY CONVERGES IN ~1 MS; 0.05 WAS THE WHOLE FRAME BUDGET
   monocular_pose_only_ceres_function_tolerance: 1.0e-6
   monocular_pose_only_ceres_gradient_tolerance: 1.0e-10
   monocular_pose_only_ceres_parameter_tolerance: 1.0e-8

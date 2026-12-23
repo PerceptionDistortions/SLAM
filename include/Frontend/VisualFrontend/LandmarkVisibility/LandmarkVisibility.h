@@ -18,10 +18,12 @@ class LandmarkVisibility
 public:
     //cameraMatrix: 3x3 INTRINSICS (CV_32F OR CV_64F), imageSize: WIDTH x HEIGHT OF THE UNDISTORTED IMAGE
     //minDepth: POINTS CLOSER THAN THIS (CAMERA Z) ARE NOT VISIBLE
+    //marginPx: ALSO ACCEPT PIXELS UP TO THIS FAR OUTSIDE THE IMAGE (TOLERANCE FOR AN INEXACT POSE)
     LandmarkVisibility(
         const cv::Mat& cameraMatrix,
         const cv::Size& imageSize,
-        double minDepth = 1e-6);
+        double minDepth = 1e-6,
+        double marginPx = 0.0);
 
     //FALSE IF THE INTRINSICS OR IMAGE SIZE ARE UNUSABLE
     [[nodiscard]] bool isValid() const noexcept;
@@ -69,5 +71,6 @@ private:
     int height_{0};
 
     double minDepth_{1e-6};
+    double marginPx_{0.0};
     bool valid_{false};
 };

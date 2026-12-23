@@ -131,7 +131,7 @@ bool MonocularEKFSLAMSystem::update()
         if (!measurement)
         {
             std::cout << "Frontend returned null measurement" << std::endl;
-            return false;
+            return true;   //SAMPLE CONSUMED, FRAME DROPPED: NOT "NO DATA"
         }
 
         //IS ESTIMATOR INIT?

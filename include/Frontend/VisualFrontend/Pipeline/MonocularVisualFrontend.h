@@ -3,6 +3,7 @@
 #include <Eigen/Geometry>
 
 #include<unordered_set>
+#include <unordered_map>
 
 #include "Frontend/VisualFrontend/Pipeline/VisualFrontend.h"
 #include "Sensors/Calibration/DataStructures/CameraCalibration.h"
@@ -18,6 +19,7 @@
 #include "Backend/VisualFrontend/EssentialMatrixOptimization.h"
 #include "Backend/VisualFrontend/PoseOnlyOptimization.h"
 #include "Backend/Solver/OptimizationSolver.h"
+#include "Frontend/VisualFrontend/LandmarkVisibility/LandmarkVisibility.h"
 
 class MonocularVisualFrontend : public VisualFrontend
 {
@@ -72,6 +74,7 @@ private:
     cv::Mat cameraMatrix_;
     cv::Mat distCoeffs_;
     cv::Size imageResolution_;   // image width/height from config, for landmark visibility
+    std::unique_ptr<LandmarkVisibility> landmarkVisibility_; //PNP CANDIDATE FILTER (PREDICTED VIEW)
     void initializeCalibration();
 
 //FRAME HANDLING
@@ -94,6 +97,9 @@ private:
     FrameId lastValidFrameId_{0};
     CameraPose lastValidPose_;
     bool emFromLastValid_{false}; //TRUE WHEN EM USES THE LAST VALID FRAME INSTEAD OF THE PREVIOUS ONE
+
+    //PNP MODE IS ONE-WAY: ENTERED ONCE ENOUGH TRACKED 2D-3D MATCHES EXIST, NEVER BACK TO EM (NO SCALE MIXING)
+    bool pnpMode_{false};
 
     //CURRENT FRAME DATA
     std::vector<cv::KeyPoint> keypoints_;
@@ -124,13 +130,44 @@ private:
         const std::vector<cv::Point2f>& points1,
         const std::vector<cv::Point2f>& points2,
         const std::vector<cv::DMatch>& validMatches,
+        const std::unordered_map<FeatureId, LandmarkId>& landmarkOfPreviousFeature,
+        const CameraPose* predictedPose, //NULL: NO VISIBILITY FILTER FOR PNP CANDIDATES
         bool usePnP,
         cv::Mat& essentialMatrix,
         cv::Mat& inlierMask,
         cv::Mat& R,
         cv::Mat& t,
         cv::Mat& poseInlierMask,
-        PnPResult& pnpResult);
+        PnPResult& pnpResult,
+        bool& usedEmFallback); //TRUE: PNP FAILED AND THE POSE CAME FROM THE REFINED EM FALLBACK
+
+    //ESSENTIAL MATRIX + RECOVER POSE CHAINED ONTO THE MEASURED BASE POSE (UNIT TRANSLATION). SETS currFramePose_
+    bool estimateEssentialMatrixPose(
+        const std::vector<cv::Point2f>& points1,
+        const std::vector<cv::Point2f>& points2,
+        const std::vector<cv::DMatch>& validMatches,
+        cv::Mat& essentialMatrix,
+        cv::Mat& inlierMask,
+        cv::Mat& R,
+        cv::Mat& t,
+        cv::Mat& poseInlierMask,
+        const char* failReasonKey);
+
+    //POSE-ONLY REFINEMENT OF THE EM POSE AGAINST FIXED MAP LANDMARKS (GIVES IT THE MAP'S SCALE)
+    enum class EmRefinement { TooFewPairs, Rejected, Refined };
+    EmRefinement refineEmPoseWithMap(
+        const std::vector<cv::DMatch>& validMatches,
+        const cv::Mat& poseInlierMask,
+        const std::unordered_map<FeatureId, LandmarkId>& landmarkOfPreviousFeature,
+        const std::vector<Eigen::Vector3d>& extraPoints,
+        const std::vector<int>& extraKeypoints);
+
+    //CONSTANT-VELOCITY PREDICTION OF THE CURRENT FRAME POSE: SEARCH HINT ONLY, NEVER STORED
+    //FALSE WHEN NO RELIABLE PREDICTION (NO VALID POSE, OR TOO MANY FRAMES SINCE THE LAST VALID ONE)
+    bool predictCurrentPose(FrameId currentFrameId, CameraPose& predicted) const;
+
+    //PREVIOUS-FRAME FEATURE -> LANDMARK OF ITS TRACK: TRACKED 2D-3D CORRESPONDENCES (NO POSE NEEDED)
+    std::unordered_map<FeatureId, LandmarkId> landmarkOfPreviousFeatures() const;
 
     //EM AFTER A REJECTED FRAME: SWITCH EM INPUT TO THE LAST VALID FRAME (FALSE IF TOO FEW MATCHES)
     bool useLastValidFrameForEM(

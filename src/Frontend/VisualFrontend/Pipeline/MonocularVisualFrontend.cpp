@@ -12,6 +12,7 @@
 #include <Eigen/Geometry>
 #include<unordered_set>
 #include <unordered_map>
+#include <algorithm>
 
 //CONSTRUCTOR
 MonocularVisualFrontend::MonocularVisualFrontend(
@@ -61,6 +62,11 @@ MonocularVisualFrontend::MonocularVisualFrontend(
       poseOnlySolver_(std::move(poseOnlySolver))
 {
     initializeCalibration();
+
+    //PNP CANDIDATE FILTER: LANDMARKS PROJECTING INTO THE PREDICTED VIEW (+100 PX MARGIN FOR PREDICTION ERROR)
+    landmarkVisibility_ = std::make_unique<LandmarkVisibility>(cameraMatrix_, imageResolution_, 1e-6, 100.0);
+    if (!landmarkVisibility_->isValid())
+        std::cerr << "LandmarkVisibility: invalid intrinsics or image size, PnP visibility filter disabled" << std::endl;
 }
 
 //OVERRIDEN METHODS
@@ -182,12 +188,24 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
 
     //---------------------------------------------------------------------------
 
-    //COUNT LANDMARKS AND DECIDE BETWEEN ESSENTIAL MATRIC VS RANSAC
+    //COUNT TRACKED 2D-3D CORRESPONDENCES AND DECIDE BETWEEN ESSENTIAL MATRIX VS PNP
+    //TRACKED 2D-3D: CURRENT MATCHES WHOSE PREVIOUS FEATURE BELONGS TO A TRACK WITH A LANDMARK (NO POSE NEEDED)
     //IF E: NO BASELINE CHECK WITH NORMALIZED ARBITRARY SCALE
-    std::cout<<"Landmarks count: "<<mapManager_.getLandmarkCount()<<std::endl;// SELECT POSE ESTIMATION METHOD BASED ON MAP LANDMARK COUNT
-    const bool usePnP = mapManager_.getLandmarkCount() >= static_cast<std::size_t>(pnpConfig_.minimumLandmarkPnp);
+    const std::unordered_map<FeatureId, LandmarkId> landmarkOfPreviousFeature = landmarkOfPreviousFeatures();
+    std::size_t trackedLandmarkMatches = 0;
+    for (const auto& match : validMatches)
+    {
+        if (landmarkOfPreviousFeature.count(static_cast<FeatureId>(match.queryIdx)) != 0) ++trackedLandmarkMatches;
+    }
+    std::cout << "Landmarks count: " << mapManager_.getLandmarkCount()
+              << " | tracked 2D-3D matches: " << trackedLandmarkMatches << std::endl;
+
+    //ONE-WAY SWITCH: ONCE IN PNP (METRIC MAP), NEVER BACK TO EM (UNIT-SCALE): A PNP FAILURE DROPS THE FRAME
+    if (!pnpMode_ && trackedLandmarkMatches >= static_cast<std::size_t>(pnpConfig_.minimumLandmarkPnp)) pnpMode_ = true;
+    const bool usePnP = pnpMode_;
     frameRecord.set("mode", usePnP ? "pnp" : "essential");
     frameRecord.set("map_landmarks", mapManager_.getLandmarkCount());
+    frameRecord.set("tracked_landmark_matches", trackedLandmarkMatches);
 
     //---------------------------------------------------------------------------
 
@@ -214,18 +232,27 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         && useLastValidFrameForEM(points1, points2, validMatches);
     frameRecord.set("em_from_last_valid", emFromLastValid_);
 
-    //RANSAC: E+RECOVER POSE or PNP BASED ON NUMBER OF LANDMARKS
+    //CONSTANT-VELOCITY PREDICTION: ONLY TO FILTER PNP CANDIDATES BY VISIBILITY (LOCAL, NEVER STORED)
+    CameraPose predictedPose;
+    const bool hasPrediction = usePnP && predictCurrentPose(currentFrameId, predictedPose);
+    frameRecord.set("pnp_prediction_used", hasPrediction);
+
+    //RANSAC: E+RECOVER POSE or PNP BASED ON NUMBER OF LANDMARKS (PNP FAILURE: REFINED EM FALLBACK)
+    bool usedEmFallback = false;
     if (!estimateFramePose(
         points1,
         points2,
         validMatches,
+        landmarkOfPreviousFeature,
+        hasPrediction ? &predictedPose : nullptr,
         usePnP,
         essentialMatrix,
         inlierMask,
         R,
         t,
         poseInlierMask,
-        pnpResult))
+        pnpResult,
+        usedEmFallback))
     {
         frameRecord.status("pose_estimation_failed");
 
@@ -234,9 +261,14 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         return nullptr;
     }
     frameRecord.lap("pose");
+
+    //HOW THE POSE WAS ACTUALLY OBTAINED: AN EM FALLBACK POSE HAS EM MASKS AND EM GATING INPUTS (NOT PNP ONES)
+    //IT IS IN MAP SCALE (REFINED), SO THE METRIC BASELINE CHECK (usePnP) STILL APPLIES
+    const bool poseFromPnP = usePnP && !usedEmFallback;
+    if (poseFromPnP) frameRecord.set("pose_method", "pnp");
     if (!inlierMask.empty()) frameRecord.set("geometric_inliers", cv::countNonZero(inlierMask.reshape(1, 1)));
     if (!poseInlierMask.empty()) frameRecord.set("pose_inliers", cv::countNonZero(poseInlierMask.reshape(1, 1)));
-    if (usePnP)
+    if (poseFromPnP)
     {
         frameRecord.set("pnp_candidates", pnpResult.candidateCount);
         frameRecord.set("pnp_inliers", pnpResult.inlierCount);
@@ -262,7 +294,7 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
         frameRecord.status("mask_mismatch");
         return nullptr;
     }
-    std::vector<std::uint8_t> geometricInlierMask =initialTrackUpdate(finalMask,validMatches,currentFrameId,usePnP);
+    std::vector<std::uint8_t> geometricInlierMask =initialTrackUpdate(finalMask,validMatches,currentFrameId,poseFromPnP);
     frameRecord.lap("track_update");
     //CHALLENGES FACED IN INITIAL TRACK UPDATE
     //1. Too many tentative tracks: 6000-86
@@ -275,7 +307,7 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
             validMatches,
             inlierMask,
             finalMask,
-            usePnP,
+            poseFromPnP,
             R,
             t,
             pnpResult,
@@ -575,6 +607,7 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     frameRecord.set("num_tracks", trackManager_->getTrackIds().size());
 
     //UPDATE PREV FRAME DATA
+    const FrameId previousFrameId = prevFrameId_; //BEFORE OVERWRITE: NEEDED FOR THE PER-FRAME MOTION CHECK
     prevKeypoints_ = keypoints_;
     prevDescriptors_ = descriptors_.clone();
     prevFrameId_ = currentFrameId;
@@ -582,8 +615,9 @@ std::unique_ptr<Measurement> MonocularVisualFrontend::processVisual(const Visual
     //SAVING THE POSE COMPUTED BY RANSAC
     if (currFramePose_.valid)
     {
-        //SAVE THE MOTION ONLY IF BOTH POSES WERE ACCEPTED
-        if (prevPoseReliable_)
+        //SAVE THE MOTION ONLY IF BOTH POSES WERE ACCEPTED AND THE FRAMES ARE CONSECUTIVE
+        //(AFTER FAILED FRAMES prevFramePose_ IS SEVERAL FRAMES OLD: THAT MOTION IS NOT A PER-FRAME VELOCITY)
+        if (prevPoseReliable_ && currentFrameId == previousFrameId + 1)
         {
             const Eigen::Matrix3d Rcw = prevFramePose_.worldFromCameraRotation.transpose();
             lastGoodMotion_.linear() = Rcw * currFramePose_.worldFromCameraRotation;
@@ -704,14 +738,18 @@ bool MonocularVisualFrontend::estimateFramePose(
     const std::vector<cv::Point2f>& points1,
     const std::vector<cv::Point2f>& points2,
     const std::vector<cv::DMatch>& validMatches,
+    const std::unordered_map<FeatureId, LandmarkId>& landmarkOfPreviousFeature,
+    const CameraPose* predictedPose,
     bool usePnP,
     cv::Mat& essentialMatrix,
     cv::Mat& inlierMask,
     cv::Mat& R,
     cv::Mat& t,
     cv::Mat& poseInlierMask,
-    PnPResult& pnpResult)
+    PnPResult& pnpResult,
+    bool& usedEmFallback)
 {
+    usedEmFallback = false;
     if (usePnP)
     {
         //2D-3D CORRESPONDENCES FROM DIRECT MATCHING: LANDMARK DESCRIPTORS vs CURRENT FRAME DESCRIPTORS
@@ -723,82 +761,132 @@ bool MonocularVisualFrontend::estimateFramePose(
         std::vector<LandmarkId> pnpLandmarkIds;
         std::vector<int> pnpKeypointIndices;
 
-        //1. VALID LANDMARKS WITH A DESCRIPTOR COMPATIBLE WITH THE CURRENT DESCRIPTORS
+        //LANDMARK SNAPSHOT AND VISIBILITY FILTER (PREDICTED POSE: SEARCH HINT ONLY, NOT A POSE ESTIMATE)
         const auto allLandmarks = mapManager_.getAllLandmarks();
-        std::vector<std::shared_ptr<Landmark>> queryLandmarks;
-        queryLandmarks.reserve(allLandmarks.size());
-        cv::Mat landmarkDescriptors;
+        Eigen::Matrix3d R_cw_predicted = Eigen::Matrix3d::Identity();
+        Eigen::Vector3d t_cw_predicted = Eigen::Vector3d::Zero();
+        const bool canFilter = predictedPose != nullptr && predictedPose->valid &&
+                               landmarkVisibility_ && landmarkVisibility_->isValid();
+        if (canFilter) LandmarkVisibility::worldToCamera(*predictedPose, R_cw_predicted, t_cw_predicted);
 
+        std::vector<std::shared_ptr<Landmark>> queryLandmarks;
+        std::vector<cv::DMatch> landmarkMatches;
         std::size_t invalidLandmark = 0;
         std::size_t unusableDescriptor = 0;
+        std::size_t outsidePredictedView = 0;
 
-        for (const auto& landmark : allLandmarks)
+        //STEPS 1-4 AS ONE PASS: RUN WITH THE VISIBILITY FILTER, AND AGAIN WITHOUT IT AS A FALLBACK
+        const auto selectAndMatch = [&](bool useVisibilityFilter)
         {
-            if (!landmark->isValid())
+            objectPoints.clear();
+            imagePoints.clear();
+            pnpLandmarkIds.clear();
+            pnpKeypointIndices.clear();
+            queryLandmarks.clear();
+            landmarkMatches.clear();
+            invalidLandmark = 0;
+            unusableDescriptor = 0;
+            outsidePredictedView = 0;
+
+            //1. VALID LANDMARKS WITH A DESCRIPTOR COMPATIBLE WITH THE CURRENT DESCRIPTORS
+            //   (AND INSIDE THE PREDICTED VIEW WHEN FILTERING)
+            queryLandmarks.reserve(allLandmarks.size());
+            cv::Mat landmarkDescriptors;
+            cv::Point2d predictedPixel;
+
+            for (const auto& landmark : allLandmarks)
             {
-                ++invalidLandmark;
-                continue;
+                if (!landmark->isValid())
+                {
+                    ++invalidLandmark;
+                    continue;
+                }
+
+                const cv::Mat& descriptor = landmark->getDescriptor();
+                if (descriptor.empty() || descriptor.rows != 1 ||
+                    descriptor.type() != descriptors_.type() ||
+                    descriptor.cols != descriptors_.cols)
+                {
+                    ++unusableDescriptor;
+                    continue;
+                }
+
+                if (useVisibilityFilter &&
+                    !landmarkVisibility_->projectToImage(landmark->getPosition(), R_cw_predicted, t_cw_predicted, predictedPixel))
+                {
+                    ++outsidePredictedView;
+                    continue;
+                }
+
+                landmarkDescriptors.push_back(descriptor);
+                queryLandmarks.push_back(landmark);
             }
 
-            const cv::Mat& descriptor = landmark->getDescriptor();
-            if (descriptor.empty() || descriptor.rows != 1 ||
-                descriptor.type() != descriptors_.type() ||
-                descriptor.cols != descriptors_.cols)
+            //2. KNN + RATIO TEST: QUERY = LANDMARK ROW, TRAIN = CURRENT KEYPOINT
+            if (!landmarkDescriptors.empty() && !descriptors_.empty())
             {
-                ++unusableDescriptor;
-                continue;
+                knnMatchDescriptors(landmarkDescriptors, descriptors_, landmarkMatches);
             }
 
-            landmarkDescriptors.push_back(descriptor);
-            queryLandmarks.push_back(landmark);
+            //3. ONE-TO-ONE: A CURRENT KEYPOINT KEEPS ONLY ITS CLOSEST LANDMARK
+            std::unordered_map<int, std::size_t> bestMatchOfKeypoint;
+            for (std::size_t i = 0; i < landmarkMatches.size(); ++i)
+            {
+                const auto& match = landmarkMatches[i];
+                if (match.queryIdx < 0 || match.queryIdx >= static_cast<int>(queryLandmarks.size()) ||
+                    match.trainIdx < 0 || match.trainIdx >= static_cast<int>(keypoints_.size()))
+                    continue;
+
+                const auto it = bestMatchOfKeypoint.find(match.trainIdx);
+                if (it == bestMatchOfKeypoint.end())
+                    bestMatchOfKeypoint.emplace(match.trainIdx, i);
+                else if (match.distance < landmarkMatches[it->second].distance)
+                    it->second = i;
+            }
+
+            //4. BUILD 2D-3D PAIRS (IN MATCH ORDER: DETERMINISTIC INPUT FOR RANSAC)
+            objectPoints.reserve(bestMatchOfKeypoint.size());
+            imagePoints.reserve(bestMatchOfKeypoint.size());
+            pnpLandmarkIds.reserve(bestMatchOfKeypoint.size());
+            pnpKeypointIndices.reserve(bestMatchOfKeypoint.size());
+
+            for (std::size_t i = 0; i < landmarkMatches.size(); ++i)
+            {
+                const auto& match = landmarkMatches[i];
+                const auto it = bestMatchOfKeypoint.find(match.trainIdx);
+                if (it == bestMatchOfKeypoint.end() || it->second != i) continue;
+
+                const auto& landmark = queryLandmarks[match.queryIdx];
+                const Eigen::Vector3d& position = landmark->getPosition();
+
+                objectPoints.emplace_back(
+                    static_cast<float>(position.x()),
+                    static_cast<float>(position.y()),
+                    static_cast<float>(position.z()));
+
+                imagePoints.push_back(keypoints_[match.trainIdx].pt);
+                pnpLandmarkIds.push_back(landmark->getId());
+                pnpKeypointIndices.push_back(match.trainIdx);
+            }
+        };
+
+        //FILTERED FIRST; TOO FEW PAIRS -> REPEAT WITHOUT THE FILTER (A WRONG PREDICTION MUST NOT COST THE FRAME)
+        const std::size_t minPairs = static_cast<std::size_t>(
+            std::max(pnpConfig_.pnpMinCorrespondence, config_.pnpMotionGatingMinCorrespondence));
+        selectAndMatch(canFilter);
+        bool visibilityFallback = false;
+        const std::size_t outsideViewBeforeFallback = outsidePredictedView;
+        if (canFilter && objectPoints.size() < minPairs)
+        {
+            visibilityFallback = true;
+            selectAndMatch(false);
         }
 
-        //2. KNN + RATIO TEST: QUERY = LANDMARK ROW, TRAIN = CURRENT KEYPOINT
-        std::vector<cv::DMatch> landmarkMatches;
-        if (!landmarkDescriptors.empty() && !descriptors_.empty())
+        if (auto* record = telemetry::currentFrame())
         {
-            knnMatchDescriptors(landmarkDescriptors, descriptors_, landmarkMatches);
-        }
-
-        //3. ONE-TO-ONE: A CURRENT KEYPOINT KEEPS ONLY ITS CLOSEST LANDMARK
-        std::unordered_map<int, std::size_t> bestMatchOfKeypoint;
-        for (std::size_t i = 0; i < landmarkMatches.size(); ++i)
-        {
-            const auto& match = landmarkMatches[i];
-            if (match.queryIdx < 0 || match.queryIdx >= static_cast<int>(queryLandmarks.size()) ||
-                match.trainIdx < 0 || match.trainIdx >= static_cast<int>(keypoints_.size()))
-                continue;
-
-            const auto it = bestMatchOfKeypoint.find(match.trainIdx);
-            if (it == bestMatchOfKeypoint.end())
-                bestMatchOfKeypoint.emplace(match.trainIdx, i);
-            else if (match.distance < landmarkMatches[it->second].distance)
-                it->second = i;
-        }
-
-        //4. BUILD 2D-3D PAIRS (IN MATCH ORDER: DETERMINISTIC INPUT FOR RANSAC)
-        objectPoints.reserve(bestMatchOfKeypoint.size());
-        imagePoints.reserve(bestMatchOfKeypoint.size());
-        pnpLandmarkIds.reserve(bestMatchOfKeypoint.size());
-        pnpKeypointIndices.reserve(bestMatchOfKeypoint.size());
-
-        for (std::size_t i = 0; i < landmarkMatches.size(); ++i)
-        {
-            const auto& match = landmarkMatches[i];
-            const auto it = bestMatchOfKeypoint.find(match.trainIdx);
-            if (it == bestMatchOfKeypoint.end() || it->second != i) continue;
-
-            const auto& landmark = queryLandmarks[match.queryIdx];
-            const Eigen::Vector3d& position = landmark->getPosition();
-
-            objectPoints.emplace_back(
-                static_cast<float>(position.x()),
-                static_cast<float>(position.y()),
-                static_cast<float>(position.z()));
-
-            imagePoints.push_back(keypoints_[match.trainIdx].pt);
-            pnpLandmarkIds.push_back(landmark->getId());
-            pnpKeypointIndices.push_back(match.trainIdx);
+            record->set("pnp_visibility_filter", canFilter);
+            record->set("pnp_landmarks_outside_predicted_view", outsideViewBeforeFallback);
+            record->set("pnp_visibility_fallback", visibilityFallback);
         }
 
         std::cerr
@@ -837,7 +925,57 @@ bool MonocularVisualFrontend::estimateFramePose(
             std::cerr << "PnP pose estimation failed." << std::endl;
             if (auto* record = telemetry::currentFrame())
                 record->set("fail_reason", objectPoints.size() < static_cast<std::size_t>(pnpConfig_.pnpMinCorrespondence) ? "pnp_too_few_correspondences" : "pnp_solver_failed");
-            return false;
+
+            //EM FALLBACK: EM GIVES ROTATION AND MOTION DIRECTION, REFINEMENT AGAINST THE MAP GIVES THE MAP'S SCALE
+            //REFINEMENT IS MANDATORY HERE: AN UNREFINED (UNIT-SCALE) EM POSE WOULD MIX SCALES IN THE METRIC MAP
+            //EXTRA 2D-3D PAIRS: THE DIRECT LANDMARK MATCHES PNP COULD NOT SOLVE WITH
+            std::vector<Eigen::Vector3d> fallbackPoints;
+            std::vector<int> fallbackKeypoints;
+            for (std::size_t i = 0; i < pnpLandmarkIds.size() && i < pnpKeypointIndices.size(); ++i)
+            {
+                const auto landmark = mapManager_.getLandmark(pnpLandmarkIds[i]);
+                if (!landmark || !landmark->isValid()) continue;
+                fallbackPoints.push_back(landmark->getPosition());
+                fallbackKeypoints.push_back(pnpKeypointIndices[i]);
+            }
+
+            cv::Mat emEssential, emInlierMask, emR, emT, emPoseInlierMask;
+            bool fallbackOk = estimateEssentialMatrixPose(points1, points2, validMatches,
+                    emEssential, emInlierMask, emR, emT, emPoseInlierMask, "em_fallback_fail_reason") &&
+                currFramePose_.valid;
+            if (fallbackOk)
+            {
+                const EmRefinement refinement = refineEmPoseWithMap(
+                    validMatches, emPoseInlierMask, landmarkOfPreviousFeature, fallbackPoints, fallbackKeypoints);
+                fallbackOk = refinement == EmRefinement::Refined;
+                if (!fallbackOk)
+                    if (auto* record = telemetry::currentFrame())
+                        record->set("em_fallback_fail_reason", refinement == EmRefinement::TooFewPairs
+                            ? "em_refine_too_few_pairs" : "em_refine_rejected");
+            }
+
+            if (auto* record = telemetry::currentFrame())
+            {
+                record->set("em_fallback_attempted", true);
+                record->set("em_fallback_success", fallbackOk);
+            }
+
+            if (!fallbackOk)
+            {
+                currFramePose_.valid = false;
+                return false;
+            }
+
+            //FALLBACK POSE ACCEPTED (STILL SUBJECT TO MOTION GATING AS AN EM POSE)
+            essentialMatrix = emEssential;
+            inlierMask = emInlierMask;
+            R = emR;
+            t = emT;
+            poseInlierMask = emPoseInlierMask;
+            pnpResult = PnPResult{};
+            usedEmFallback = true;
+            if (auto* record = telemetry::currentFrame()) record->set("pose_method", "essential_fallback_refined");
+            return true;
         }
 
         // PnP estimates the world-to-camera pose:
@@ -884,25 +1022,7 @@ bool MonocularVisualFrontend::estimateFramePose(
                 inlierLandmarkOfKeypoint.emplace(pnpKeypointIndices[i], pnpLandmarkIds[i]);
         }
 
-        //PREVIOUS-FRAME FEATURE -> LANDMARK OF ITS TRACK (LANDMARK TRACKS ONLY)
-        std::unordered_map<FeatureId, LandmarkId> landmarkOfPreviousFeature;
-        for (const TrackId trackId : trackManager_->getTrackIds())
-        {
-            const IFeatureTrack* track = trackManager_->getTrack(trackId);
-            if (track == nullptr) continue;
-
-            const auto landmarkId = track->getLandmarkId();
-            if (!landmarkId.has_value()) continue;
-
-            for (const auto& observation : track->getObservations())
-            {
-                if (observation.frameId == prevFrameId_ && observation.cameraId == cameraId_)
-                {
-                    landmarkOfPreviousFeature.emplace(observation.featureId, *landmarkId);
-                    break;
-                }
-            }
-        }
+        //PREVIOUS-FRAME FEATURE -> LANDMARK OF ITS TRACK: landmarkOfPreviousFeature, BUILT ONCE IN processVisual
 
         inlierMask = cv::Mat::zeros(
             1,
@@ -930,102 +1050,141 @@ bool MonocularVisualFrontend::estimateFramePose(
     }
     else
     {
-        //PREVIOUS KEYPOINTS WITH EM PIXELS (LAST VALID FRAME WHEN emFromLastValid_)
-        std::vector<cv::KeyPoint> emKeypoints = prevKeypoints_;
-        for (std::size_t i = 0; i < validMatches.size(); ++i)
-            emKeypoints[validMatches[i].queryIdx].pt = points1[i];
-
-        if (!estimateEssentialMatrixRANSAC(
-                emKeypoints,
-                keypoints_,
-                validMatches,
-                cameraMatrix_,
-                config_.eRansacConfidence,
-                config_.eRansacMaxEpipolarErrorPx,
-                config_.eRansacMinMatches,
-                config_.eRansacMinInliers,
-                essentialMatrix,
-                inlierMask))
-        {
-            std::cerr << "Essential matrix estimation failed."
-                      << std::endl;
-            if (auto* record = telemetry::currentFrame()) record->set("fail_reason", "essential_ransac_failed");
+        //EM: RELATIVE POSE (UNIT TRANSLATION) CHAINED ONTO THE MEASURED BASE POSE
+        if (!estimateEssentialMatrixPose(points1, points2, validMatches,
+                essentialMatrix, inlierMask, R, t, poseInlierMask, "fail_reason"))
             return false;
+
+        //REFINE AGAINST THE MAP WHEN POSSIBLE: GIVES THE EM POSE THE MAP'S SCALE
+        //OPTIONAL IN EM MODE: DURING BOOTSTRAP THE MAP IS EMPTY OR TINY, THEN THE UNIT-SCALE EM POSE IS KEPT
+        if (currFramePose_.valid)
+        {
+            const EmRefinement refinement =
+                refineEmPoseWithMap(validMatches, poseInlierMask, landmarkOfPreviousFeature, {}, {});
+            if (auto* record = telemetry::currentFrame())
+                record->set("pose_method", refinement == EmRefinement::Refined ? "essential_refined" : "essential");
+        }
+    }
+
+    return true;
+}
+
+//ESSENTIAL MATRIX + RECOVER POSE, CHAINED ONTO THE MEASURED BASE POSE (UNIT-LENGTH TRANSLATION)
+//SETS currFramePose_. failReasonKey: TELEMETRY KEY FOR FAILURES ("fail_reason", OR A SEPARATE KEY IN THE PNP FALLBACK)
+bool MonocularVisualFrontend::estimateEssentialMatrixPose(
+    const std::vector<cv::Point2f>& points1,
+    const std::vector<cv::Point2f>& points2,
+    const std::vector<cv::DMatch>& validMatches,
+    cv::Mat& essentialMatrix,
+    cv::Mat& inlierMask,
+    cv::Mat& R,
+    cv::Mat& t,
+    cv::Mat& poseInlierMask,
+    const char* failReasonKey)
+{
+    //EM MUST CHAIN FROM A MEASURED POSE: NO MATCHES BACK TO THE LAST VALID FRAME -> FAIL THE FRAME
+    if (!prevPoseReliable_ && !emFromLastValid_)
+    {
+        std::cerr << "EM: too few matches to last valid frame " << lastValidFrameId_ << std::endl;
+        if (auto* record = telemetry::currentFrame()) record->set(failReasonKey, "em_no_valid_base");
+        return false;
+    }
+
+    //PREVIOUS KEYPOINTS WITH EM PIXELS (LAST VALID FRAME WHEN emFromLastValid_)
+    std::vector<cv::KeyPoint> emKeypoints = prevKeypoints_;
+    for (std::size_t i = 0; i < validMatches.size(); ++i)
+        emKeypoints[validMatches[i].queryIdx].pt = points1[i];
+
+    if (!estimateEssentialMatrixRANSAC(
+            emKeypoints,
+            keypoints_,
+            validMatches,
+            cameraMatrix_,
+            config_.eRansacConfidence,
+            config_.eRansacMaxEpipolarErrorPx,
+            config_.eRansacMinMatches,
+            config_.eRansacMinInliers,
+            essentialMatrix,
+            inlierMask))
+    {
+        std::cerr << "Essential matrix estimation failed."
+                  << std::endl;
+        if (auto* record = telemetry::currentFrame()) record->set(failReasonKey, "essential_ransac_failed");
+        return false;
+    }
+
+    if (!recoverRelativePose(
+            essentialMatrix,
+            points1,
+            points2,
+            cameraMatrix_,
+            inlierMask,
+            config_.recoverPoseDistanceThreshold,
+            config_.eRecoverPoseMinMatches,
+            R,
+            t,
+            poseInlierMask))
+    {
+        std::cerr << "Relative pose recovery failed."
+                  << std::endl;
+        if (auto* record = telemetry::currentFrame()) record->set(failReasonKey, "recover_pose_failed");
+        return false;
+    }
+
+    // DETERMINE THE NEW FRAME POSE: START FROM THE FRAME EM PIXELS CAME FROM
+    const CameraPose& basePose = emFromLastValid_ ? lastValidPose_ : prevFramePose_;
+    if (basePose.valid)
+    {
+        cv::Mat R_rel, t_rel;
+        R.convertTo(R_rel, CV_64F);
+        t.convertTo(t_rel, CV_64F);
+
+        Eigen::Matrix3d R_current_previous;
+
+        for (int r = 0; r < 3; ++r)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                R_current_previous(r, c) =
+                    R_rel.at<double>(r, c);
+            }
         }
 
-        if (!recoverRelativePose(
-                essentialMatrix,
-                points1,
-                points2,
-                cameraMatrix_,
-                inlierMask,
-                config_.recoverPoseDistanceThreshold,
-                config_.eRecoverPoseMinMatches,
-                R,
-                t,
-                poseInlierMask))
+        Eigen::Vector3d t_current_previous(
+            t_rel.at<double>(0),
+            t_rel.at<double>(1),
+            t_rel.at<double>(2));
+
+        const double translationNorm =
+            t_current_previous.norm();
+
+        if (translationNorm > 1e-8)
         {
-            std::cerr << "Relative pose recovery failed."
-                      << std::endl;
-            if (auto* record = telemetry::currentFrame()) record->set("fail_reason", "recover_pose_failed");
-            return false;
-        }
+            t_current_previous /= translationNorm;
 
-        // DETERMINE THE NEW FRAME POSE: START FROM THE FRAME EM PIXELS CAME FROM
-        const CameraPose& basePose = emFromLastValid_ ? lastValidPose_ : prevFramePose_;
-        if (basePose.valid)
-        {
-            cv::Mat R_rel, t_rel;
-            R.convertTo(R_rel, CV_64F);
-            t.convertTo(t_rel, CV_64F);
+            currFramePose_.worldFromCameraRotation =
+                basePose.worldFromCameraRotation *
+                R_current_previous.transpose();
 
-            Eigen::Matrix3d R_current_previous;
+            currFramePose_.positionWorld =
+                basePose.positionWorld -
+                currFramePose_.worldFromCameraRotation *
+                t_current_previous;
 
-            for (int r = 0; r < 3; ++r)
-            {
-                for (int c = 0; c < 3; ++c)
-                {
-                    R_current_previous(r, c) =
-                        R_rel.at<double>(r, c);
-                }
-            }
+            currFramePose_.valid = true;
 
-            Eigen::Vector3d t_current_previous(
-                t_rel.at<double>(0),
-                t_rel.at<double>(1),
-                t_rel.at<double>(2));
-
-            const double translationNorm =
-                t_current_previous.norm();
-
-            if (translationNorm > 1e-8)
-            {
-                t_current_previous /= translationNorm;
-
-                currFramePose_.worldFromCameraRotation =
-                    basePose.worldFromCameraRotation *
-                    R_current_previous.transpose();
-
-                currFramePose_.positionWorld =
-                    basePose.positionWorld -
-                    currFramePose_.worldFromCameraRotation *
-                    t_current_previous;
-
-                currFramePose_.valid = true;
-
-                // std::cout << "\nCurrent Frame Pose (World):\n";
-                // std::cout << "Rotation:\n" << currFramePose_.worldFromCameraRotation << "\n";
-                // std::cout << "Position (unit-scale):\n" << currFramePose_.positionWorld << "\n";
-            }
-            else
-            {
-                currFramePose_.valid = false;
-            }
+            // std::cout << "\nCurrent Frame Pose (World):\n";
+            // std::cout << "Rotation:\n" << currFramePose_.worldFromCameraRotation << "\n";
+            // std::cout << "Position (unit-scale):\n" << currFramePose_.positionWorld << "\n";
         }
         else
         {
             currFramePose_.valid = false;
         }
+    }
+    else
+    {
+        currFramePose_.valid = false;
     }
 
     return true;
@@ -1171,8 +1330,6 @@ bool MonocularVisualFrontend::evaluateMotionGating(
         prevFrameId_ = currentFrameId;
 
         //NEVER STORE THE REJECTED POSE: PREDICT BY REPEATING THE LAST GOOD MOTION
-        prevFramePose_.positionWorld +=prevFramePose_.worldFromCameraRotation * lastGoodMotion_.translation();
-        prevFramePose_.worldFromCameraRotation =prevFramePose_.worldFromCameraRotation * lastGoodMotion_.linear();
         prevPoseReliable_ = false;
         return false;
     }
@@ -1478,6 +1635,133 @@ void MonocularVisualFrontend::setPreviousFramePose(const Eigen::Vector3d& positi
 
     //ONLY CALLED AFTER AN ACCEPTED FRAME: SAME FRAME, CORRECTED POSE
     lastValidPose_ = prevFramePose_;
+}
+
+//REFINE THE EM POSE (currFramePose_) AGAINST FIXED MAP LANDMARKS WITH POSE-ONLY OPTIMIZATION
+//2D-3D PAIRS: EM-INLIER MATCHES WHOSE PREVIOUS FEATURE BELONGS TO A LANDMARK TRACK, PLUS OPTIONAL EXTRA PAIRS
+//START: EM ROTATION AT THE BASE POSITION (ZERO DISPLACEMENT: THE EM STEP LENGTH IS ARBITRARY, REAL MOTION IS SMALL)
+//THE OPTIMIZER FINDS THE DISPLACEMENT IN MAP UNITS. LANDMARKS ARE NOT MOVED (BACKEND BA'S JOB)
+MonocularVisualFrontend::EmRefinement MonocularVisualFrontend::refineEmPoseWithMap(
+    const std::vector<cv::DMatch>& validMatches,
+    const cv::Mat& poseInlierMask,
+    const std::unordered_map<FeatureId, LandmarkId>& landmarkOfPreviousFeature,
+    const std::vector<Eigen::Vector3d>& extraPoints,
+    const std::vector<int>& extraKeypoints)
+{
+    //FEW PAIRS: TRUST THE EM ROTATION (FROM MANY 2D-2D MATCHES) AND OPTIMIZE ONLY THE POSITION
+    constexpr std::size_t FIX_ROTATION_BELOW_PAIRS = 15;
+    //MOST USED PAIRS MUST AGREE WITH THE REFINED POSE
+    constexpr double MIN_INLIER_FRACTION = 0.5;
+    const std::size_t minInliers = static_cast<std::size_t>(
+        std::max({3, pnpConfig_.pnpMinCorrespondence, config_.pnpMotionGatingMinCorrespondence}));
+
+    if (!poseOnlyOptimizer_ || !poseOnlySolver_ || !currFramePose_.valid) return EmRefinement::TooFewPairs;
+
+    //1. 2D-3D PAIRS, AT MOST ONE PER CURRENT KEYPOINT
+    std::vector<Eigen::Vector3d> worldPoints;
+    std::vector<Eigen::Vector2d> measurements;
+    std::unordered_set<int> usedKeypoints;
+    const auto addPair = [&](const Eigen::Vector3d& point, int keypointIndex)
+    {
+        if (keypointIndex < 0 || keypointIndex >= static_cast<int>(keypoints_.size())) return;
+        if (!usedKeypoints.insert(keypointIndex).second) return;
+        worldPoints.push_back(point);
+        measurements.emplace_back(keypoints_[keypointIndex].pt.x, keypoints_[keypointIndex].pt.y);
+    };
+
+    const cv::Mat mask = poseInlierMask.empty() ? cv::Mat() : poseInlierMask.reshape(1, 1);
+    const bool useMask = !mask.empty() && mask.type() == CV_8UC1 && mask.total() == validMatches.size();
+    for (std::size_t i = 0; i < validMatches.size(); ++i)
+    {
+        if (useMask && mask.at<std::uint8_t>(0, static_cast<int>(i)) == 0) continue;
+        const auto it = landmarkOfPreviousFeature.find(static_cast<FeatureId>(validMatches[i].queryIdx));
+        if (it == landmarkOfPreviousFeature.end()) continue;
+        const auto landmark = mapManager_.getLandmark(it->second);
+        if (!landmark || !landmark->isValid()) continue;
+        addPair(landmark->getPosition(), validMatches[i].trainIdx);
+    }
+    for (std::size_t i = 0; i < extraPoints.size() && i < extraKeypoints.size(); ++i)
+        addPair(extraPoints[i], extraKeypoints[i]);
+
+    if (auto* record = telemetry::currentFrame()) record->set("em_refine_pairs", worldPoints.size());
+    if (worldPoints.size() < minInliers) return EmRefinement::TooFewPairs;
+
+    //2. START POSE AND OPTIMIZATION
+    const CameraPose& basePose = emFromLastValid_ ? lastValidPose_ : prevFramePose_;
+    CameraPose refined;
+    refined.worldFromCameraRotation = currFramePose_.worldFromCameraRotation;
+    refined.positionWorld = basePose.positionWorld;
+    refined.valid = true;
+
+    PoseOnlyOptimizationOptions options;
+    options.fixRotation = worldPoints.size() < FIX_ROTATION_BELOW_PAIRS;
+    PoseOnlyOptimizationResult result;
+    const bool optimized = poseOnlyOptimizer_->optimize(
+        refined, worldPoints, measurements, cameraCalibration_, *poseOnlySolver_, options, &result);
+
+    if (auto* record = telemetry::currentFrame())
+    {
+        record->set("em_refine_fixed_rotation", options.fixRotation);
+        record->set("em_refine_used", result.pointsUsed);
+        record->set("em_refine_inliers", result.inlierCount);
+        record->set("em_refine_inlier_rms_px", result.inlierRmsPx);
+        record->set("em_refine_final_rms_px", result.finalRmsPx);
+    }
+
+    //3. ACCEPT ONLY A WELL-SUPPORTED RESULT
+    if (!optimized || result.inlierCount < minInliers ||
+        static_cast<double>(result.inlierCount) < MIN_INLIER_FRACTION * static_cast<double>(result.pointsUsed))
+        return EmRefinement::Rejected;
+
+    currFramePose_ = refined;
+    return EmRefinement::Refined;
+}
+
+//CONSTANT-VELOCITY PREDICTION OF THE CURRENT FRAME POSE
+//START: LAST VALID (MEASURED) POSE; STEP: LAST PER-FRAME MOTION, ONCE PER FRAME SINCE THE LAST VALID FRAME
+//SEARCH HINT ONLY: THE RESULT IS NEVER STORED, NEVER AN EM BASE, NEVER USED FOR TRIANGULATION OR THE ESTIMATOR
+bool MonocularVisualFrontend::predictCurrentPose(FrameId currentFrameId, CameraPose& predicted) const
+{
+    //PREDICTION ERROR GROWS WITH EVERY EXTRAPOLATED FRAME: BEYOND THIS, DO NOT FILTER BY IT
+    constexpr FrameId MAX_PREDICTION_GAP = 5;
+
+    if (!lastValidPose_.valid || currentFrameId <= lastValidFrameId_) return false;
+    const FrameId gap = currentFrameId - lastValidFrameId_;
+    if (gap > MAX_PREDICTION_GAP) return false;
+
+    predicted = lastValidPose_;
+    for (FrameId k = 0; k < gap; ++k)
+    {
+        predicted.positionWorld += predicted.worldFromCameraRotation * lastGoodMotion_.translation();
+        predicted.worldFromCameraRotation = predicted.worldFromCameraRotation * lastGoodMotion_.linear();
+    }
+    predicted.valid = true;
+    return true;
+}
+
+//PREVIOUS-FRAME FEATURE -> LANDMARK OF ITS TRACK (TRACKS WITH A LANDMARK ONLY)
+//MOVED FROM THE PNP BRANCH OF estimateFramePose: SAME LOGIC, NOW ALSO USED FOR THE PNP/EM DECISION
+std::unordered_map<FeatureId, LandmarkId> MonocularVisualFrontend::landmarkOfPreviousFeatures() const
+{
+    std::unordered_map<FeatureId, LandmarkId> landmarkOfPreviousFeature;
+    for (const TrackId trackId : trackManager_->getTrackIds())
+    {
+        const IFeatureTrack* track = trackManager_->getTrack(trackId);
+        if (track == nullptr) continue;
+
+        const auto landmarkId = track->getLandmarkId();
+        if (!landmarkId.has_value()) continue;
+
+        for (const auto& observation : track->getObservations())
+        {
+            if (observation.frameId == prevFrameId_ && observation.cameraId == cameraId_)
+            {
+                landmarkOfPreviousFeature.emplace(observation.featureId, *landmarkId);
+                break;
+            }
+        }
+    }
+    return landmarkOfPreviousFeature;
 }
 
 //SWITCH EM INPUT TO THE LAST VALID FRAME: KEEP ONLY MATCHES WHOSE TRACK WAS SEEN THERE

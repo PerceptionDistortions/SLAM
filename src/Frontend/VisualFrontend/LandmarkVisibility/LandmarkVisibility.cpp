@@ -5,10 +5,12 @@
 LandmarkVisibility::LandmarkVisibility(
     const cv::Mat& cameraMatrix,
     const cv::Size& imageSize,
-    double minDepth)
+    double minDepth,
+    double marginPx)
     : width_(imageSize.width),
       height_(imageSize.height),
-      minDepth_(minDepth)
+      minDepth_(minDepth),
+      marginPx_(marginPx > 0.0 ? marginPx : 0.0)
 {
     if (cameraMatrix.rows != 3 || cameraMatrix.cols != 3 ||
         width_ <= 0 || height_ <= 0)
@@ -55,10 +57,10 @@ bool LandmarkVisibility::projectToImage(
     const double v = fy_ * pointCamera.y() / z + cy_;
     if (!std::isfinite(u) || !std::isfinite(v)) return false;
 
-    //4. INSIDE THE IMAGE
-    if (u < 0.0 || v < 0.0 ||
-        u >= static_cast<double>(width_) ||
-        v >= static_cast<double>(height_))
+    //4. INSIDE THE IMAGE (PLUS MARGIN)
+    if (u < -marginPx_ || v < -marginPx_ ||
+        u >= static_cast<double>(width_) + marginPx_ ||
+        v >= static_cast<double>(height_) + marginPx_)
     {
         return false;
     }
